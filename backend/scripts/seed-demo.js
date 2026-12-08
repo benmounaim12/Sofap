@@ -40,6 +40,7 @@ export async function seedDemo() {
     await msg(nawras, 'etudes', ibrahim, 'Rapport du laboratoire sur les sols reçu : contrainte admissible confirmée.', 60 * 5);
     await msg(nawras, 'travaux', nourdine, 'Livraison du béton retardée d\'une heure, l\'équipe avance sur le ferraillage.', 35);
     await seedTerrain(c, { jnane, nawras, ahmed, nourdine, bilal });
+    await seedAchats(c, { jnane, nawras, ahmed, nourdine, bilal, ibrahim });
     await c.query('COMMIT');
     return { ibrahim, bilal, ahmed, nourdine, jnane, nawras };
   } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
@@ -100,6 +101,55 @@ async function seedTerrain(c, { jnane, nawras, ahmed, nourdine, bilal }) {
       [ch, bilal, e.id, JSON.stringify({ libelle, beneficiaire: benef, montant, date_echeance: d, sens, mode })])).rows[0].id;
     await c.query('UPDATE echeances SET message_id = $2 WHERE id = $1', [e.id, mid]);
   }
+}
+
+// Budget par poste, fournisseurs, factures, dépôt central (montants fictifs)
+async function seedAchats(c, { jnane, nawras, ahmed, nourdine, bilal, ibrahim }) {
+  const budgets = { [jnane]: { materiaux: 3900000, second_oeuvre: 1500000, main_oeuvre: 1700000, gasoil: 260000, location: 300000, sous_traitance: 400000, depot: 180000, divers: 60000 },
+    [nawras]: { materiaux: 2500000, second_oeuvre: 900000, main_oeuvre: 1100000, gasoil: 180000, location: 250000, sous_traitance: 220000, depot: 110000, divers: 40000 } };
+  for (const [ch, b] of Object.entries(budgets)) for (const [code, m] of Object.entries(b)) await c.query('UPDATE postes_budget SET montant_ht = $3 WHERE chantier_id = $1 AND code = $2', [ch, code, m]);
+  const fo = async (nom, ice, delai) => (await c.query('INSERT INTO fournisseurs (nom, ice, delai_paiement_jours) VALUES ($1,$2,$3) RETURNING id', [nom, ice, delai])).rows[0].id;
+  const acier = await fo('Aciers du Détroit (fictif)', '002345678000011', 60);
+  const beton = await fo('Béton Plus Tanger (fictif)', '003456789000022', 30);
+  const quinc = await fo('Quincaillerie Al Amal (fictif)', null, 0);
+  const poste = async (ch, code) => (await c.query('SELECT id FROM postes_budget WHERE chantier_id = $1 AND code = $2', [ch, code])).rows[0].id;
+  const factures = [
+    [jnane, acier, 'Aciers du Détroit (fictif)', 'AD-2026-0418', 18, 'materiaux', 412500, ahmed],
+    [jnane, beton, 'Béton Plus Tanger (fictif)', 'BP-7712', 9, 'materiaux', 186000, ahmed],
+    [nawras, acier, 'Aciers du Détroit (fictif)', 'AD-2026-0431', 6, 'materiaux', 238000, nourdine],
+    [nawras, quinc, 'Quincaillerie Al Amal (fictif)', 'Q-551', 4, 'divers', 6400, nourdine],
+  ];
+  for (const [ch, foId, nom, numero, ilYa, code, ht, auteur] of factures) {
+    const d = new Date(Date.now() - ilYa * 86400000).toISOString().slice(0, 10);
+    const tva = Math.round(ht * 0.2 * 100) / 100, ttc = Math.round(ht * 1.2 * 100) / 100;
+    const pid = await poste(ch, code);
+    const f = (await c.query(`INSERT INTO factures (chantier_id, fournisseur_id, fournisseur_nom, numero, date_facture, montant_ht, tva, taux_tva, montant_ttc, poste_id, statut, auteur_id, valide_par, valide_le, date_paiement, cree_le)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,20,$8,$9,'validee',$10,$11, now() - interval '1 day', $5::date + 60, $5::date + time '11:00') RETURNING id`, [ch, foId, nom, numero, d, ht, tva, ttc, pid, auteur, bilal])).rows[0];
+    const libPoste = (await c.query('SELECT libelle FROM postes_budget WHERE id = $1', [pid])).rows[0].libelle;
+    const mid = (await c.query(`INSERT INTO messages (chantier_id, salon, auteur_id, objet_type, objet_id, resume, cree_le) VALUES ($1,'factures',$2,'facture',$3,$4, $5::date + time '11:00') RETURNING id`,
+      [ch, auteur, f.id, JSON.stringify({ fournisseur: nom, numero, date: d, montant_ttc: ttc, statut: 'validee', poste: libPoste, destination: 'chantier' }), d])).rows[0].id;
+    const e = (await c.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, objet_type, objet_id, auteur_id) VALUES ($1,'fournisseur','payer',$2,$3,$4,$5::date + 60,'facture',$6,$7) RETURNING id`,
+      [ch, `Facture ${nom} n° ${numero}`, nom, ttc, d, f.id, bilal])).rows[0];
+    await c.query('UPDATE factures SET message_id = $2, echeance_id = $3 WHERE id = $1', [f.id, mid, e.id]);
+  }
+  // Dépôt central
+  const articles = [['Ciment CPJ 45 (sac 50 kg)', 'sac', 'Liants', 380, 66], ['Fer à béton HA 12', 'barre', 'Aciers', 240, 78], ['Fer à béton HA 8', 'barre', 'Aciers', 300, 34],
+    ['Fil à ligaturer', 'kg', 'Aciers', 45, 19], ['Agglos 20 cm', 'u', 'Maçonnerie', 1800, 6.2], ['Planche de coffrage 4 m', 'u', 'Coffrage', 120, 85],
+    ['Clous 70 mm', 'kg', 'Quincaillerie', 30, 22], ['Gants de chantier', 'paire', 'Sécurité', 60, 12], ['Casque de chantier', 'u', 'Sécurité', 14, 45]];
+  const ids = {};
+  for (const [designation, unite, cat, qte, cout] of articles) {
+    const a = (await c.query('INSERT INTO articles (designation, unite, categorie, cmup, seuil_alerte) VALUES ($1,$2,$3,$4,$5) RETURNING id', [designation, unite, cat, cout, Math.round(qte / 4)])).rows[0];
+    ids[designation] = a.id;
+    await c.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, note, auteur_id, jour) VALUES ($1,'entree',$2,$3,'Stock initial',$4, current_date - 30)`, [a.id, qte, cout, ibrahim]);
+  }
+  // une livraison passée et une demande en attente
+  await c.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, chantier_id, auteur_id, jour) VALUES ($1,'sortie',-80,66,$2,$3, current_date - 6), ($4,'sortie',-10,45,$2,$3, current_date - 6)`,
+    [ids['Ciment CPJ 45 (sac 50 kg)'], jnane, bilal, ids['Casque de chantier']]);
+  const d = (await c.query(`INSERT INTO demandes_materiel (chantier_id, note, auteur_id, cree_le) VALUES ($1,'Pour le coffrage du bloc C', $2, now() - interval '2 hours') RETURNING id`, [jnane, ahmed])).rows[0];
+  await c.query('INSERT INTO demande_lignes (demande_id, article_id, quantite) VALUES ($1,$2,40), ($1,$3,10)', [d.id, ids['Planche de coffrage 4 m'], ids['Clous 70 mm']]);
+  const mid = (await c.query(`INSERT INTO messages (chantier_id, salon, auteur_id, texte, objet_type, objet_id, resume, cree_le) VALUES ($1,'budget',$2,'Pour le coffrage du bloc C','mouvement',$3,$4, now() - interval '2 hours') RETURNING id`,
+    [jnane, ahmed, d.id, JSON.stringify({ libelle: 'Demande de matériel au dépôt', lignes: [{ article: 'Planche de coffrage 4 m', unite: 'u', quantite: 40 }, { article: 'Clous 70 mm', unite: 'kg', quantite: 10 }] })])).rows[0].id;
+  await c.query('UPDATE demandes_materiel SET message_id = $2 WHERE id = $1', [d.id, mid]);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

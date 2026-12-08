@@ -198,6 +198,7 @@ h3 { font-size: 18px; }
   .entete .logo { height: 34px; }
   .entete .recherche { order: 3; flex-basis: 100%; max-width: none; }
   .profil .nom { display: none; }
+  .bouton-facture { display: none; }
   .profil { padding: 3px; }
   .page { padding: 18px 14px 96px; }
   h1 { font-size: 24px; }
@@ -222,3 +223,4 @@ h3 { font-size: 18px; }
   .fenetre { padding: 18px 16px; border-radius: 18px; }
 }
 @media (max-width: 480px) { .mur { grid-template-columns: minmax(0, 1fr); } .bandeau .nom { font-size: 22px; } }
+.champ-dialogue { height: 44px; border: 1px solid var(--trait-fort); border-radius: 10px; padding: 0 12px; font-size: 14px; }
