@@ -8,27 +8,15 @@ Trois applications tournent en parallèle : vérifier `free -h`. Avec 2 Go de RA
 Si le serveur sature, passer à 4 Go chez l'hébergeur. Prévoir aussi la place disque : les vidéos de chantier pèsent vite (`df -h`).
 
 ## 1. DNS
-Enregistrement `A` : nom choisi (ex. `sofap`) → même adresse IP que `gestion` (TTL 300). Vérifier avec `nslookup sofap.veridis.ma` avant l'étape 2.
+Enregistrement `A` : nom `sfp` → même adresse IP que `gestion` (TTL 300). Vérifier avec `nslookup sfp.veridis.ma` avant l'étape 3.
 
-## 2. Ajouter SOFAP au Caddy partagé (dans ~/gestion)
-Dans `~/gestion/deploy/Caddyfile`, ajouter à la fin :
+## 2. Mettre à jour la gestion (elle porte le Caddy partagé)
+Le bloc SOFAP est déjà dans le dépôt de la gestion (`deploy/Caddyfile`, domaine `sfp.veridis.ma` par défaut). Il suffit de récupérer la mise à jour :
 ```
-# SOFAP — suivi de chantiers (dépôt Sofap, lancé dans ~/sofap, sur le réseau veridis_web)
-{$SOFAP_DOMAIN} {
-	encode gzip
-	request_body {
-		max_size 250MB
-	}
-	reverse_proxy sofap:3000
-}
+cd ~/gestion && git pull
 ```
-Dans `~/gestion/docker-compose.prod.yml`, service `caddy`, sous `environment:` ajouter `SOFAP_DOMAIN: ${SOFAP_DOMAIN:-sofap.veridis.ma}`.
-Puis :
-```
-cd ~/gestion
-echo 'SOFAP_DOMAIN=sofap.veridis.ma' >> .env
-```
-**Ne redémarrer Caddy qu'après l'étape 3** (sinon il ne trouve pas `sofap`).
+**Ne pas redémarrer Caddy maintenant** : il le sera à la fin de l'étape 3, une fois SOFAP lancé.
+Pour un autre domaine plus tard : `echo 'SOFAP_DOMAIN=autre.domaine.ma' >> ~/gestion/.env`, puis redémarrer Caddy.
 
 ## 3. Installer SOFAP — dans ~/sofap
 ```
@@ -39,7 +27,7 @@ docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml logs -f sofap     # attendre « API prête »
 cd ~/gestion && docker compose -f docker-compose.prod.yml up -d caddy
 ```
-Ouvrir https://sofap.veridis.ma et se connecter avec ADMIN_EMAIL / ADMIN_PASSWORD (compte du directeur).
+Ouvrir https://sfp.veridis.ma et se connecter avec ADMIN_EMAIL / ADMIN_PASSWORD (compte du directeur).
 Puis, dans l'application : **Équipe** → ajouter Bilal El Aoufi (co-gérant), Ahmed Chilah et Nourdine El Maedouri (chefs de chantier) ;
 **Chantiers** → créer Jnane Azzahrae et Nawras Hills ; ouvrir à chaque chef son chantier.
 
