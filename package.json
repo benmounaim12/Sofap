@@ -1,0 +1,11 @@
+{
+  "name": "sofap-chantiers",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SOFAP — suivi de chantiers",
+  "scripts": {
+    "build": "npm --prefix frontend ci --include=dev && npm --prefix frontend run build && npm --prefix backend ci --omit=dev",
+    "start": "node backend/src/server.js"
+  },
+  "engines": { "node": ">=20" }
+}
