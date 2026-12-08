@@ -1,5 +1,5 @@
 // Premier démarrage : crée le compte du directeur (ADMIN_EMAIL / ADMIN_PASSWORD)
-// ou charge la démonstration (SEED_DEMO=true). Ne fait rien si des utilisateurs existent déjà.
+// et, avec SEED_DEMO=true, charge aussi la démonstration. Ne fait rien si des utilisateurs existent déjà.
 import { q } from './db.js';
 
 export async function bootstrap(log = console.log) {
@@ -9,14 +9,13 @@ export async function bootstrap(log = console.log) {
     const { seedDemo } = await import('../scripts/seed-demo.js');
     await seedDemo();
     log('Données de démonstration chargées.');
-    return;
   }
   const { ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_NOM } = process.env;
   if (ADMIN_EMAIL && ADMIN_PASSWORD) {
     const { createAdmin } = await import('../scripts/create-admin.js');
     await createAdmin({ email: ADMIN_EMAIL, password: ADMIN_PASSWORD, nom: ADMIN_NOM || 'Directeur' });
     log('Compte directeur créé :', ADMIN_EMAIL);
-  } else {
+  } else if (process.env.SEED_DEMO !== 'true') {
     log('Aucun utilisateur : définissez ADMIN_EMAIL et ADMIN_PASSWORD, puis redémarrez.');
   }
 }
