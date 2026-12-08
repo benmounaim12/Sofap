@@ -1,0 +1,48 @@
+# Production : SOFAP + sa base PostgreSQL, derrière le Caddy partagé de la gestion (voir DEPLOIEMENT.md).
+# Aucun port de l'application ni de la base n'est exposé à Internet.
+# Usage : cp deploy/env.production.example .env (puis remplir) && docker compose -f docker-compose.prod.yml up -d --build
+services:
+  sofap-db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sofap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?à définir dans .env}
+      POSTGRES_DB: sofap
+    volumes:
+      - donnees:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sofap"]
+      interval: 5s
+      retries: 10
+  sofap:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      sofap-db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      TRUST_PROXY: "1"
+      DATABASE_URL: postgres://sofap:${POSTGRES_PASSWORD}@sofap-db:5432/sofap
+      JWT_SECRET: ${JWT_SECRET:?à définir dans .env}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?à définir dans .env}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?à définir dans .env}
+      ADMIN_NOM: ${ADMIN_NOM:-Ibrahim Jalili Idrissi}
+      SEED_DEMO: ${SEED_DEMO:-false}
+      UPLOAD_MAX_MO: ${UPLOAD_MAX_MO:-200}
+      # Facultatif : lecture des factures par Claude (meilleure qualité). Sans clé, lecture locale par Tesseract.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+    volumes:
+      - envois:/app/uploads
+    networks:
+      - default
+      - web
+# Réseau partagé avec le Caddy de la gestion : c'est lui qui sert le HTTPS.
+networks:
+  web:
+    name: veridis_web
+    external: true
+volumes:
+  donnees:
+  envois:

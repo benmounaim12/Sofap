@@ -7,6 +7,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+const LANGUES = process.env.OCR_LANGUES || 'fra+eng';
 const run = (cmd, args, timeout = 60000) => new Promise((resolve, reject) => {
   execFile(cmd, args, { timeout, maxBuffer: 20 * 1024 * 1024 }, (e, stdout) => (e ? reject(e) : resolve(stdout)));
 });
@@ -125,10 +126,10 @@ async function texteLocal(fichier, mime) {
       await run('pdftoppm', ['-r', '250', '-png', '-f', '1', '-l', '2', fichier, path.join(tmp, 'p')]);
       const pages = (await fs.readdir(tmp)).filter((f) => f.endsWith('.png')).sort();
       let texte = '';
-      for (const p of pages) texte += await run('tesseract', [path.join(tmp, p), '-', '-l', 'fra+eng', '--psm', '6'], 90000) + '\n';
+      for (const p of pages) texte += await run('tesseract', [path.join(tmp, p), '-', '-l', LANGUES, '--psm', '6'], 90000) + '\n';
       return { texte, moteur: 'ocr' };
     }
-    const texte = await run('tesseract', [fichier, '-', '-l', 'fra+eng', '--psm', '6'], 90000);
+    const texte = await run('tesseract', [fichier, '-', '-l', LANGUES, '--psm', '6'], 90000);
     return { texte, moteur: 'ocr' };
   } finally { fs.rm(tmp, { recursive: true, force: true }).catch(() => {}); }
 }
