@@ -9,6 +9,7 @@ import { HttpError, pgMessage } from './util.js';
 import { authRouter } from './routes/auth.js';
 import { adminRouter } from './routes/admin.js';
 import { chantiersRouter } from './routes/chantiers.js';
+import { terrainRouter } from './routes/terrain.js';
 
 export function createApp() {
   const app = express();
@@ -29,7 +30,7 @@ export function createApp() {
   app.get('/api/health', (_req, res) => res.json({ ok: true }));
   app.use('/api/auth', authRouter);
   app.use('/api', requireAuth);
-  app.use('/api', adminRouter, chantiersRouter);
+  app.use('/api', adminRouter, chantiersRouter, terrainRouter);
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Route inconnue.')));
 
   const pub = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');

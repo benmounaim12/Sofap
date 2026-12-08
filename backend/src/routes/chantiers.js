@@ -52,6 +52,11 @@ chantiersRouter.get('/chantiers', wrap(async (req, res) => {
   const dep = await depensesParChantier(ids);
   const voitBudget = can(req.ctx, 'budget', 'montants');
   const extra = await statsJour(ids);
+  if (can(req.ctx, 'echeances', 'voir') && ids.length)
+    for (const r of (await q(`SELECT chantier_id, count(*) FILTER (WHERE date_echeance < current_date)::int AS retard,
+        count(*) FILTER (WHERE date_echeance BETWEEN current_date AND current_date + 7)::int AS semaine
+        FROM echeances WHERE statut = 'a_venir' AND chantier_id = ANY($1) GROUP BY 1`, [ids])).rows)
+      Object.assign(extra[r.chantier_id], { echeances_retard: r.retard, echeances_7j: r.semaine });
   res.json(rows.map((c) => ({
     ...c,
     montant_marche_ht: voitBudget ? c.montant_marche_ht : undefined,

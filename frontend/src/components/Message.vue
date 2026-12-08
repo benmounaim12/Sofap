@@ -9,7 +9,7 @@
     </div>
     <div v-if="m.supprime" class="texte discret">Message supprimé.</div>
     <template v-else>
-      <slot name="resume" :m="m" />
+      <Resume :m="m" />
       <div v-if="m.texte" class="texte">{{ m.texte }}</div>
       <div v-if="medias.length" class="medias">
         <template v-for="f in medias" :key="f.id">
@@ -29,6 +29,7 @@
 import { computed } from 'vue';
 import { quand, taille } from '../utils.js';
 import Icone from './Icone.vue';
+import Resume from './Resume.vue';
 const props = defineProps({ m: Object, avecSalon: Boolean });
 defineEmits(['supprimer', 'photo']);
 const estMedia = (f) => /^(image\/(jpeg|png|webp|gif)|video\/)/.test(f.type_mime);

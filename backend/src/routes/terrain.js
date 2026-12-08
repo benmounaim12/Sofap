@@ -1,0 +1,354 @@
+// Lot 2 : ouvriers, pointage, paie, gasoil, échéances
+import { Router } from 'express';
+import { q, tx } from '../db.js';
+import { wrap, bad, notFound, forbidden, str, isUuid, isDate, money, round2 } from '../util.js';
+import { need, can, chantierAccessible, filtreChantiers, voitChantier } from '../perms.js';
+import { upload, supprimerFichiers } from '../uploads.js';
+import { publier, majResume } from '../fil.js';
+import { journaliser, dhs, jj } from '../audit.js';
+
+export const terrainRouter = Router();
+const aujourdhui = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const avecFichiers = (champ, n) => (req, res, next) => upload.array(champ, n)(req, res, (e) => {
+  if (e?.code === 'LIMIT_FILE_SIZE') return next(bad('Fichier trop volumineux.'));
+  if (e?.code === 'LIMIT_FILE_COUNT') return next(bad(`${n} fichiers au maximum.`));
+  next(e);
+});
+const ajoutJours = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+
+// ============================ Ouvriers ============================
+function vueOuvrier(ctx, o) {
+  if (can(ctx, 'pointage', 'montants')) return o;
+  const { tarif_jour, tarif_heure, ...reste } = o; return reste;   // eslint-disable-line no-unused-vars
+}
+
+terrainRouter.get('/chantiers/:id/ouvriers', need('pointage', 'voir'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const rows = (await q(`SELECT * FROM ouvriers WHERE chantier_id = $1 AND (actif OR $2) ORDER BY actif DESC, metier NULLS LAST, nom`, [c.id, req.query.tous === '1'])).rows;
+  res.json(rows.map((o) => vueOuvrier(req.ctx, o)));
+}));
+
+function lireOuvrier(ctx, b, avant = {}) {
+  const nom = str(b.nom, 120) ?? avant.nom;
+  if (!nom) throw bad('Indiquez le nom de l\'ouvrier.');
+  const o = { nom, telephone: b.telephone !== undefined ? str(b.telephone, 40) : avant.telephone ?? null, metier: b.metier !== undefined ? str(b.metier, 60) : avant.metier ?? null,
+    tarif_jour: avant.tarif_jour ?? 0, tarif_heure: avant.tarif_heure ?? 0, actif: b.actif === undefined ? (avant.actif ?? true) : !!b.actif };
+  if (can(ctx, 'pointage', 'montants')) {
+    for (const k of ['tarif_jour', 'tarif_heure']) if (b[k] !== undefined && b[k] !== '') {
+      const n = money(b[k]); if (!Number.isFinite(n) || n < 0) throw bad('Tarif invalide.'); o[k] = n;
+    }
+  }
+  return o;
+}
+terrainRouter.post('/chantiers/:id/ouvriers', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const o = lireOuvrier(req.ctx, req.body || {});
+  const r = (await q(`INSERT INTO ouvriers (nom, telephone, metier, chantier_id, tarif_jour, tarif_heure) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [o.nom, o.telephone, o.metier, c.id, o.tarif_jour, o.tarif_heure])).rows[0];
+  await journaliser(req.ctx, { action: 'creation', entite: 'ouvrier', entiteId: r.id, libelle: `Ouvrier ${o.nom} ajouté au chantier ${c.nom}` });
+  res.status(201).json(vueOuvrier(req.ctx, r));
+}));
+terrainRouter.put('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const avant = (await q('SELECT * FROM ouvriers WHERE id = $1', [req.params.id])).rows[0];
+  if (!avant || !voitChantier(req.ctx, avant.chantier_id)) throw notFound();
+  const o = lireOuvrier(req.ctx, req.body || {}, avant);
+  let chantierId = avant.chantier_id;
+  if (req.body?.chantier_id && req.body.chantier_id !== avant.chantier_id) { await chantierAccessible(req.ctx, req.body.chantier_id); chantierId = req.body.chantier_id; }
+  await q('UPDATE ouvriers SET nom=$2, telephone=$3, metier=$4, tarif_jour=$5, tarif_heure=$6, actif=$7, chantier_id=$8 WHERE id=$1',
+    [avant.id, o.nom, o.telephone, o.metier, o.tarif_jour, o.tarif_heure, o.actif, chantierId]);
+  if (Number(avant.tarif_jour) !== o.tarif_jour || Number(avant.tarif_heure) !== o.tarif_heure)
+    await journaliser(req.ctx, { action: 'modification', entite: 'ouvrier', entiteId: avant.id, libelle: `Tarif de ${o.nom} : ${dhs(avant.tarif_jour)} → ${dhs(o.tarif_jour)} par jour` });
+  res.json({ ok: true });
+}));
+
+// ============================ Pointage ============================
+async function lirePointage(ctx, chantier, jour) {
+  const p = (await q('SELECT p.*, u.nom AS auteur_nom, v.nom AS valideur_nom FROM pointages p LEFT JOIN utilisateurs u ON u.id = p.auteur_id LEFT JOIN utilisateurs v ON v.id = p.valide_par WHERE chantier_id = $1 AND jour = $2', [chantier.id, jour])).rows[0];
+  const lignes = p ? (await q('SELECT l.*, o.nom, o.metier FROM pointage_lignes l JOIN ouvriers o ON o.id = l.ouvrier_id WHERE l.pointage_id = $1 ORDER BY o.metier NULLS LAST, o.nom', [p.id])).rows : [];
+  const montants = can(ctx, 'pointage', 'montants');
+  if (!montants) for (const l of lignes) { delete l.tarif; delete l.montant; }
+  return p ? { ...p, lignes, total: montants ? round2(lignes.reduce((s, l) => s + Number(l.montant || 0), 0)) : undefined } : null;
+}
+function resumePointage(p, lignes, ouvriers) {
+  const n = (e) => lignes.filter((l) => l.etat === e).length;
+  const parMetier = {};
+  for (const l of lignes) if (l.etat !== 'absent') { const m = ouvriers.get(l.ouvrier_id)?.metier || 'Autres'; parMetier[m] = (parMetier[m] || 0) + (l.etat === 'demi' ? 0.5 : 1); }
+  return { jour: p.jour, presents: n('present'), demis: n('demi'), absents: n('absent'), montant: round2(lignes.reduce((s, l) => s + l.montant, 0)), par_metier: parMetier, valide: !!p.valide_le };
+}
+
+terrainRouter.get('/chantiers/:id/pointage', need('pointage', 'voir'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const jour = req.query.jour || aujourdhui();
+  if (!isDate(jour)) throw bad('Date invalide.');
+  const ouvriers = (await q('SELECT * FROM ouvriers WHERE chantier_id = $1 AND actif ORDER BY metier NULLS LAST, nom', [c.id])).rows.map((o) => vueOuvrier(req.ctx, o));
+  const recents = (await q(`SELECT jour, (SELECT count(*) FROM pointage_lignes l WHERE l.pointage_id = p.id AND l.etat <> 'absent')::int AS presents, valide_le IS NOT NULL AS valide, paie_id IS NOT NULL AS paye
+    FROM pointages p WHERE chantier_id = $1 ORDER BY jour DESC LIMIT 14`, [c.id])).rows;
+  res.json({ jour, regle: c.regle_pointage, periodicite_paie: c.periodicite_paie, pointage: await lirePointage(req.ctx, c, jour), ouvriers, recents });
+}));
+
+terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const jour = req.params.jour;
+  if (!isDate(jour)) throw bad('Date invalide.');
+  if (jour > aujourdhui()) throw bad('On ne pointe pas un jour à venir.');
+  const ecart = (new Date(aujourdhui()) - new Date(jour)) / 86400000;
+  if (ecart > 7 && !can(req.ctx, 'pointage', 'valider')) throw forbidden('Un pointage de plus de 7 jours ne peut être saisi que par la direction.');
+  const lignesIn = req.body?.lignes;
+  if (!Array.isArray(lignesIn) || !lignesIn.length) throw bad('Pointez au moins un ouvrier.');
+  const ouvriers = new Map((await q('SELECT * FROM ouvriers WHERE chantier_id = $1', [c.id])).rows.map((o) => [o.id, o]));
+  const vus = new Set();
+  const lignes = lignesIn.map((l) => {
+    const o = ouvriers.get(l.ouvrier_id);
+    if (!o) throw bad('Ouvrier inconnu sur ce chantier.');
+    if (vus.has(o.id)) throw bad(`${o.nom} est pointé deux fois.`); vus.add(o.id);
+    if (!['present', 'demi', 'absent'].includes(l.etat)) throw bad('État de présence invalide.');
+    let heures = null, tarif = 0, montant = 0;
+    if (c.regle_pointage === 'journee') { tarif = Number(o.tarif_jour); montant = l.etat === 'present' ? tarif : l.etat === 'demi' ? tarif / 2 : 0; }
+    else if (c.regle_pointage === 'heure') {
+      heures = l.etat === 'absent' ? 0 : Number(l.heures ?? (l.etat === 'demi' ? 4 : 8));
+      if (!Number.isFinite(heures) || heures < 0 || heures > 16) throw bad(`Heures invalides pour ${o.nom}.`);
+      tarif = Number(o.tarif_heure); montant = heures * tarif;
+    } else {   // à la tâche : montant saisi par qui voit les montants
+      montant = l.etat === 'absent' ? 0 : (can(req.ctx, 'pointage', 'montants') ? money(l.montant ?? 0) : 0);
+      if (!Number.isFinite(montant) || montant < 0) throw bad(`Montant invalide pour ${o.nom}.`);
+    }
+    return { ouvrier_id: o.id, etat: l.etat, heures, tarif, montant: round2(montant), note: str(l.note, 200) };
+  });
+  const r = await tx(async (cl) => {
+    let p = (await cl.query('SELECT * FROM pointages WHERE chantier_id = $1 AND jour = $2 FOR UPDATE', [c.id, jour])).rows[0];
+    if (p?.paie_id) throw bad('Ce jour est déjà compris dans une paie : il ne peut plus être modifié.');
+    if (p?.valide_le && !can(req.ctx, 'pointage', 'valider')) throw forbidden('Ce pointage est validé : seule la direction peut le modifier.');
+    const nouveau = !p;
+    if (!p) p = (await cl.query('INSERT INTO pointages (chantier_id, jour, regle, auteur_id) VALUES ($1,$2,$3,$4) RETURNING *', [c.id, jour, c.regle_pointage, req.ctx.id])).rows[0];
+    else { await cl.query('DELETE FROM pointage_lignes WHERE pointage_id = $1', [p.id]); await cl.query('UPDATE pointages SET modifie_le = now(), regle = $2 WHERE id = $1', [p.id, c.regle_pointage]); }
+    for (const l of lignes)
+      await cl.query('INSERT INTO pointage_lignes (pointage_id, ouvrier_id, etat, heures, tarif, montant, note) VALUES ($1,$2,$3,$4,$5,$6,$7)', [p.id, l.ouvrier_id, l.etat, l.heures, l.tarif, l.montant, l.note]);
+    const resume = resumePointage(p, lignes, ouvriers);
+    const texte = jour === aujourdhui() ? null : `Pointage du ${jj(jour)}`;
+    if (nouveau || !p.message_id) {
+      const mid = await publier(cl, { chantierId: c.id, salon: 'pointage', auteurId: req.ctx.id, texte, objetType: 'pointage', objetId: p.id, resume });
+      await cl.query('UPDATE pointages SET message_id = $2 WHERE id = $1', [p.id, mid]);
+    } else await majResume(cl, p.message_id, { ...resume, modifie: true });
+    return { id: p.id, nouveau, resume };
+  });
+  if (!r.nouveau) await journaliser(req.ctx, { action: 'modification', entite: 'pointage', entiteId: r.id, libelle: `Pointage du ${jj(jour)} modifié (${c.nom})` });
+  res.json({ ok: true, id: r.id, resume: { ...r.resume, montant: can(req.ctx, 'pointage', 'montants') ? r.resume.montant : undefined } });
+}));
+
+terrainRouter.post('/pointages/:id/valider', need('pointage', 'valider'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const p = (await q('SELECT * FROM pointages WHERE id = $1', [req.params.id])).rows[0];
+  if (!p || !voitChantier(req.ctx, p.chantier_id)) throw notFound();
+  await tx(async (cl) => {
+    await cl.query('UPDATE pointages SET valide_par = $2, valide_le = now() WHERE id = $1', [p.id, req.ctx.id]);
+    if (p.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"valide": true}'::jsonb WHERE id = $1`, [p.message_id]);
+  });
+  res.json({ ok: true });
+}));
+
+// ============================ Paie ============================
+async function calculPaie(chantierId, debut, fin) {
+  const rows = (await q(`SELECT o.id AS ouvrier_id, o.nom, o.metier,
+      sum(CASE l.etat WHEN 'present' THEN 1 WHEN 'demi' THEN 0.5 ELSE 0 END)::float AS jours,
+      COALESCE(sum(l.heures), 0)::float AS heures, sum(l.montant)::float AS montant,
+      count(*) FILTER (WHERE p.paie_id IS NOT NULL)::int AS deja_payes
+    FROM pointages p JOIN pointage_lignes l ON l.pointage_id = p.id JOIN ouvriers o ON o.id = l.ouvrier_id
+    WHERE p.chantier_id = $1 AND p.jour BETWEEN $2 AND $3 GROUP BY o.id ORDER BY o.metier NULLS LAST, o.nom`, [chantierId, debut, fin])).rows;
+  const jours = (await q(`SELECT count(*)::int AS n, count(*) FILTER (WHERE paie_id IS NOT NULL)::int AS payes, count(*) FILTER (WHERE valide_le IS NULL)::int AS non_valides
+    FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3`, [chantierId, debut, fin])).rows[0];
+  return { lignes: rows, jours_pointes: jours.n, jours_deja_payes: jours.payes, jours_non_valides: jours.non_valides, total: round2(rows.reduce((s, r) => s + r.montant, 0)) };
+}
+terrainRouter.get('/chantiers/:id/paie', need('pointage', 'montants'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const { debut, fin } = req.query;
+  if (!isDate(debut) || !isDate(fin) || fin < debut) throw bad('Période invalide.');
+  const paies = (await q('SELECT p.*, u.nom AS auteur_nom FROM paies p LEFT JOIN utilisateurs u ON u.id = p.auteur_id WHERE chantier_id = $1 ORDER BY debut DESC LIMIT 12', [c.id])).rows;
+  res.json({ ...(await calculPaie(c.id, debut, fin)), paies });
+}));
+
+terrainRouter.post('/chantiers/:id/paies', need('pointage', 'valider'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const { debut, fin } = req.body || {};
+  if (!isDate(debut) || !isDate(fin) || fin < debut) throw bad('Période invalide.');
+  const avances = req.body.avances || {};
+  const r = await tx(async (cl) => {
+    await cl.query('SELECT id FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3 FOR UPDATE', [c.id, debut, fin]);
+    const calc = await calculPaie(c.id, debut, fin);
+    if (!calc.jours_pointes) throw bad('Aucun pointage sur cette période.');
+    if (calc.jours_deja_payes) throw bad('Une partie de cette période est déjà payée : choisissez une période qui commence après la dernière paie.');
+    let total = 0;
+    const p = (await cl.query('INSERT INTO paies (chantier_id, debut, fin, auteur_id) VALUES ($1,$2,$3,$4) RETURNING id', [c.id, debut, fin, req.ctx.id])).rows[0];
+    for (const l of calc.lignes) {
+      const avance = money(avances[l.ouvrier_id] || 0);
+      if (!Number.isFinite(avance) || avance < 0 || avance > l.montant) throw bad(`Avance invalide pour ${l.nom}.`);
+      const net = round2(l.montant - avance); total += net;
+      await cl.query('INSERT INTO paie_lignes (paie_id, ouvrier_id, jours, heures, montant, avance, net) VALUES ($1,$2,$3,$4,$5,$6,$7)', [p.id, l.ouvrier_id, l.jours, l.heures, l.montant, avance, net]);
+    }
+    total = round2(total);
+    await cl.query('UPDATE paies SET total = $2 WHERE id = $1', [p.id, total]);
+    await cl.query('UPDATE pointages SET paie_id = $1, valide_le = COALESCE(valide_le, now()), valide_par = COALESCE(valide_par, $5) WHERE chantier_id = $2 AND jour BETWEEN $3 AND $4', [p.id, c.id, debut, fin, req.ctx.id]);
+    const resume = { debut, fin, ouvriers: calc.lignes.length, montant: total };
+    await publier(cl, { chantierId: c.id, salon: 'pointage', auteurId: req.ctx.id, objetType: 'paie', objetId: p.id, resume });
+    const e = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, objet_type, objet_id, auteur_id)
+      VALUES ($1,'paie','payer',$2,'Ouvriers',$3,$4,'paie',$5,$6) RETURNING id`, [c.id, `Paie du ${jj(debut)} au ${jj(fin)}`, total, ajoutJours(fin, 1) > aujourdhui() ? ajoutJours(fin, 1) : aujourdhui(), p.id, req.ctx.id])).rows[0];
+    return { id: p.id, echeance: e.id, total };
+  });
+  await journaliser(req.ctx, { action: 'creation', entite: 'paie', entiteId: r.id, libelle: `Paie ${c.nom} du ${jj(debut)} au ${jj(fin)} : ${dhs(r.total)}` });
+  res.status(201).json(r);
+}));
+
+terrainRouter.get('/paies/:id', need('pointage', 'montants'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const p = (await q('SELECT p.*, c.nom AS chantier_nom FROM paies p JOIN chantiers c ON c.id = p.chantier_id WHERE p.id = $1', [req.params.id])).rows[0];
+  if (!p || !voitChantier(req.ctx, p.chantier_id)) throw notFound();
+  p.lignes = (await q('SELECT l.*, o.nom, o.metier FROM paie_lignes l JOIN ouvriers o ON o.id = l.ouvrier_id WHERE paie_id = $1 ORDER BY o.metier NULLS LAST, o.nom', [p.id])).rows;
+  res.json(p);
+}));
+
+// ============================ Gasoil ============================
+terrainRouter.get('/chantiers/:id/gasoil', need('gasoil', 'voir'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  const montants = can(req.ctx, 'gasoil', 'montants');
+  const bons = (await q(`SELECT b.*, u.nom AS auteur_nom FROM bons_gasoil b LEFT JOIN utilisateurs u ON u.id = b.auteur_id WHERE chantier_id = $1 ORDER BY jour DESC, cree_le DESC LIMIT 100`, [c.id])).rows;
+  const mois = (await q(`SELECT engin, sum(litres)::float AS litres, sum(montant)::float AS montant, count(*)::int AS bons FROM bons_gasoil
+     WHERE chantier_id = $1 AND annule_le IS NULL AND date_trunc('month', jour) = date_trunc('month', current_date) GROUP BY engin ORDER BY 2 DESC`, [c.id])).rows;
+  const engins = (await q('SELECT DISTINCT engin FROM bons_gasoil WHERE chantier_id = $1 ORDER BY engin', [c.id])).rows.map((r) => r.engin);
+  if (!montants) { for (const b of bons) { delete b.montant; delete b.prix_litre; } for (const m of mois) delete m.montant; }
+  res.json({ bons, mois, engins });
+}));
+
+terrainRouter.post('/chantiers/:id/gasoil', need('gasoil', 'ajouter'), avecFichiers('fichiers', 4), wrap(async (req, res) => {
+  const files = req.files || [];
+  try {
+    const c = await chantierAccessible(req.ctx, req.params.id);
+    const b = req.body || {};
+    const jour = b.jour || aujourdhui();
+    if (!isDate(jour) || jour > aujourdhui()) throw bad('Date invalide.');
+    const engin = str(b.engin, 80); if (!engin) throw bad('Indiquez l\'engin ou le véhicule.');
+    const litres = Number(b.litres); if (!Number.isFinite(litres) || litres <= 0 || litres > 5000) throw bad('Quantité de litres invalide.');
+    let prix = b.prix_litre === '' || b.prix_litre == null ? null : Number(b.prix_litre);
+    let montant = b.montant === '' || b.montant == null ? null : money(b.montant);
+    if (prix != null && (!Number.isFinite(prix) || prix <= 0 || prix > 50)) throw bad('Prix au litre invalide.');
+    if (montant != null && (!Number.isFinite(montant) || montant < 0)) throw bad('Montant invalide.');
+    if (montant == null && prix != null) montant = round2(prix * litres);
+    if (prix == null && montant) prix = Math.round((montant / litres) * 1000) / 1000;
+    if (montant == null) montant = 0;
+    const r = await tx(async (cl) => {
+      const bon = (await cl.query(`INSERT INTO bons_gasoil (chantier_id, jour, engin, litres, prix_litre, montant, compteur, station, auteur_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
+        [c.id, jour, engin, litres, prix, montant, str(b.compteur, 40), str(b.station, 80), req.ctx.id])).rows[0];
+      const mid = await publier(cl, { chantierId: c.id, salon: 'gasoil', auteurId: req.ctx.id, texte: str(b.note, 500), objetType: 'gasoil', objetId: bon.id,
+        resume: { jour, engin, litres, montant, compteur: bon.compteur, station: bon.station }, fichiers: files });
+      await cl.query('UPDATE bons_gasoil SET message_id = $2 WHERE id = $1', [bon.id, mid]);
+      return bon;
+    });
+    res.status(201).json({ id: r.id });
+  } catch (e) { supprimerFichiers(files); throw e; }
+}));
+
+terrainRouter.delete('/gasoil/:id', wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const b = (await q('SELECT * FROM bons_gasoil WHERE id = $1 AND annule_le IS NULL', [req.params.id])).rows[0];
+  if (!b || !voitChantier(req.ctx, b.chantier_id) || !can(req.ctx, 'gasoil', 'voir')) throw notFound();
+  const recent = b.auteur_id === req.ctx.id && Date.now() - new Date(b.cree_le) < 60 * 60_000;
+  if (!recent && !can(req.ctx, 'gasoil', 'supprimer')) throw forbidden('Seule la direction peut annuler ce bon.');
+  await tx(async (cl) => {
+    await cl.query('UPDATE bons_gasoil SET annule_le = now() WHERE id = $1', [b.id]);
+    if (b.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"annule": true}'::jsonb WHERE id = $1`, [b.message_id]);
+  });
+  await journaliser(req.ctx, { action: 'suppression', entite: 'gasoil', entiteId: b.id, libelle: `Bon de gasoil annulé : ${b.engin}, ${b.litres} L du ${jj(b.jour)}` });
+  res.json({ ok: true });
+}));
+
+// ============================ Échéances ============================
+const TYPES_ECH = ['fournisseur', 'paie', 'decompte', 'caution', 'impot', 'autre'];
+function vueEcheance(ctx, e) {
+  const retard = e.statut === 'a_venir' && e.date_echeance < aujourdhui();
+  const out = { ...e, en_retard: retard };
+  if (!can(ctx, 'echeances', 'montants')) delete out.montant;
+  return out;
+}
+terrainRouter.get('/echeances', need('echeances', 'voir'), wrap(async (req, res) => {
+  const [w, p] = filtreChantiers(req.ctx, 'e.chantier_id');
+  const params = [...p]; let where = w;
+  if (req.query.chantier) { if (!isUuid(req.query.chantier)) throw bad('Chantier invalide.'); params.push(req.query.chantier); where += ` AND e.chantier_id = $${params.length}`; }
+  if (req.query.statut === 'a_venir') where += ` AND e.statut = 'a_venir'`;
+  else if (req.query.statut === 'reglee') where += ` AND e.statut = 'reglee'`;
+  else where += ` AND e.statut <> 'annulee'`;
+  const rows = (await q(`SELECT e.*, c.nom AS chantier_nom FROM echeances e JOIN chantiers c ON c.id = e.chantier_id WHERE ${where}
+    ORDER BY (e.statut = 'a_venir') DESC, CASE WHEN e.statut = 'a_venir' THEN e.date_echeance END ASC, e.reglee_le DESC NULLS LAST LIMIT 300`, params)).rows;
+  res.json(rows.map((e) => vueEcheance(req.ctx, e)));
+}));
+
+function lireEcheance(b, avant = {}) {
+  const e = { type: b.type ?? avant.type ?? 'fournisseur', sens: b.sens ?? avant.sens ?? 'payer', libelle: str(b.libelle, 200) ?? avant.libelle,
+    beneficiaire: b.beneficiaire !== undefined ? str(b.beneficiaire, 200) : avant.beneficiaire ?? null,
+    montant: b.montant !== undefined ? money(b.montant) : Number(avant.montant), date_echeance: b.date_echeance ?? avant.date_echeance,
+    mode: b.mode !== undefined ? str(b.mode, 30) : avant.mode ?? null, reference: b.reference !== undefined ? str(b.reference, 60) : avant.reference ?? null };
+  if (!TYPES_ECH.includes(e.type)) throw bad('Type d\'échéance invalide.');
+  if (!['payer', 'encaisser'].includes(e.sens)) throw bad('Sens invalide.');
+  if (!e.libelle) throw bad('Indiquez l\'objet de l\'échéance.');
+  if (!Number.isFinite(e.montant) || e.montant < 0) throw bad('Montant invalide.');
+  if (!isDate(e.date_echeance)) throw bad('Date d\'échéance invalide.');
+  return e;
+}
+terrainRouter.post('/chantiers/:id/echeances', need('echeances', 'ajouter'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  if (!can(req.ctx, 'echeances', 'montants')) throw forbidden('Il faut voir les montants pour créer une échéance.');
+  const e = lireEcheance(req.body || {});
+  const id = await tx(async (cl) => {
+    const r = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, mode, reference, auteur_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [c.id, e.type, e.sens, e.libelle, e.beneficiaire, e.montant, e.date_echeance, e.mode, e.reference, req.ctx.id])).rows[0];
+    const mid = await publier(cl, { chantierId: c.id, salon: 'echeances', auteurId: req.ctx.id, objetType: 'echeance', objetId: r.id,
+      resume: { libelle: e.libelle, beneficiaire: e.beneficiaire, montant: e.montant, date_echeance: e.date_echeance, sens: e.sens, mode: e.mode } });
+    await cl.query('UPDATE echeances SET message_id = $2 WHERE id = $1', [r.id, mid]);
+    return r.id;
+  });
+  await journaliser(req.ctx, { action: 'creation', entite: 'echeance', entiteId: id, libelle: `Échéance « ${e.libelle} » ${dhs(e.montant)} au ${jj(e.date_echeance)} (${c.nom})` });
+  res.status(201).json({ id });
+}));
+
+async function echeanceAccessible(ctx, id) {
+  if (!isUuid(id)) throw notFound();
+  const e = (await q('SELECT * FROM echeances WHERE id = $1', [id])).rows[0];
+  if (!e || !voitChantier(ctx, e.chantier_id)) throw notFound();
+  return e;
+}
+terrainRouter.put('/echeances/:id', need('echeances', 'ajouter'), wrap(async (req, res) => {
+  const avant = await echeanceAccessible(req.ctx, req.params.id);
+  if (avant.statut !== 'a_venir') throw bad('Cette échéance est déjà réglée ou annulée.');
+  if (!can(req.ctx, 'echeances', 'montants')) throw forbidden('Il faut voir les montants pour modifier une échéance.');
+  const e = lireEcheance(req.body || {}, avant);
+  await tx(async (cl) => {
+    await cl.query('UPDATE echeances SET type=$2, sens=$3, libelle=$4, beneficiaire=$5, montant=$6, date_echeance=$7, mode=$8, reference=$9 WHERE id=$1',
+      [avant.id, e.type, e.sens, e.libelle, e.beneficiaire, e.montant, e.date_echeance, e.mode, e.reference]);
+    if (avant.message_id) await majResume(cl, avant.message_id, { libelle: e.libelle, beneficiaire: e.beneficiaire, montant: e.montant, date_echeance: e.date_echeance, sens: e.sens, mode: e.mode, modifie: true });
+  });
+  if (Number(avant.montant) !== e.montant || avant.date_echeance !== e.date_echeance)
+    await journaliser(req.ctx, { action: 'modification', entite: 'echeance', entiteId: avant.id, libelle: `Échéance « ${e.libelle} » : ${dhs(avant.montant)} au ${jj(avant.date_echeance)} → ${dhs(e.montant)} au ${jj(e.date_echeance)}` });
+  res.json({ ok: true });
+}));
+terrainRouter.post('/echeances/:id/regler', need('echeances', 'valider'), wrap(async (req, res) => {
+  const e = await echeanceAccessible(req.ctx, req.params.id);
+  if (e.statut !== 'a_venir') throw bad('Cette échéance est déjà réglée ou annulée.');
+  const date = req.body?.date || aujourdhui();
+  if (!isDate(date)) throw bad('Date invalide.');
+  await tx(async (cl) => {
+    await cl.query('UPDATE echeances SET statut = $2, reglee_le = $3, mode = COALESCE($4, mode), reference = COALESCE($5, reference) WHERE id = $1',
+      [e.id, 'reglee', date, str(req.body?.mode, 30), str(req.body?.reference, 60)]);
+    if (e.message_id) await cl.query(`UPDATE messages SET resume = resume || jsonb_build_object('reglee_le', $2::text) WHERE id = $1`, [e.message_id, date]);
+    if (e.objet_type === 'paie') await cl.query(`UPDATE paies SET statut = 'payee', payee_le = $2 WHERE id = $1`, [e.objet_id, date]);
+  });
+  await journaliser(req.ctx, { action: 'validation', entite: 'echeance', entiteId: e.id, libelle: `Échéance réglée : « ${e.libelle} » ${dhs(e.montant)} le ${jj(date)}` });
+  res.json({ ok: true });
+}));
+terrainRouter.delete('/echeances/:id', need('echeances', 'supprimer'), wrap(async (req, res) => {
+  const e = await echeanceAccessible(req.ctx, req.params.id);
+  if (e.statut !== 'a_venir') throw bad('Une échéance réglée ne peut pas être annulée.');
+  await tx(async (cl) => {
+    await cl.query(`UPDATE echeances SET statut = 'annulee' WHERE id = $1`, [e.id]);
+    if (e.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"annule": true}'::jsonb WHERE id = $1`, [e.message_id]);
+  });
+  await journaliser(req.ctx, { action: 'suppression', entite: 'echeance', entiteId: e.id, libelle: `Échéance annulée : « ${e.libelle} » ${dhs(e.montant)}` });
+  res.json({ ok: true });
+}));

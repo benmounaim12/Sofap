@@ -1,0 +1,199 @@
+<template>
+  <section class="carte" style="display: flex; flex-direction: column; gap: 14px" aria-label="Pointage">
+    <div class="entre" style="flex-wrap: wrap">
+      <div>
+        <h2>Pointage du {{ libelleJour }}</h2>
+        <div class="discret petit">Règle du chantier : {{ REGLES[d?.regle] }} · paie {{ PAIES[d?.periodicite_paie]?.toLowerCase() }}</div>
+      </div>
+      <label class="champ" style="flex-direction: row; align-items: center; gap: 8px"><span class="sr">Jour</span>
+        <input v-model="jour" type="date" :max="aujourdhui()" style="height: 40px"></label>
+    </div>
+    <div v-if="d?.recents?.length" class="ligne" style="flex-wrap: wrap; gap: 6px">
+      <button v-for="r in d.recents.slice(0, 8)" :key="r.jour" type="button" class="pastille" :class="{ noire: r.jour === jour, vert: r.paye && r.jour !== jour }" style="border: 0; cursor: pointer" @click="jour = r.jour">
+        {{ jjCourt(r.jour) }} · {{ r.presents }}</button>
+    </div>
+    <div v-if="verrou" class="info">{{ verrou }}</div>
+    <div v-if="!d" class="discret">Chargement…</div>
+    <template v-else>
+      <div v-if="!lignes.length" class="vide" style="padding: 16px">Aucun ouvrier sur ce chantier. Ajoutez l'équipe ci-dessous.</div>
+      <div v-else class="discret petit">Touchez une personne pour changer : présent, demi-journée, absent.</div>
+      <div class="liste-ouvriers">
+        <div v-for="l in lignes" :key="l.ouvrier_id" class="ouvrier" :class="l.etat">
+          <button type="button" class="bouton-ouvrier" :disabled="!!verrou || !peutSaisir" :aria-label="`${l.nom} : ${ETATS[l.etat]}`" @click="tourner(l)">
+            <span class="avatar p" style="background: var(--trait-2); color: var(--encre)">{{ initiales(l.nom) }}</span>
+            <span style="flex: 1; text-align: left; min-width: 0"><b>{{ l.nom }}</b><br><span class="discret petit">{{ l.metier || '—' }}<template v-if="l.tarif != null"> · {{ dhs(l.tarif) }}/{{ d.regle === 'heure' ? 'h' : 'j' }}</template></span></span>
+            <span class="etat">{{ ETATS[l.etat] }}</span>
+          </button>
+          <label v-if="d.regle === 'heure' && l.etat !== 'absent'" class="champ" style="width: 84px"><span class="sr">Heures de {{ l.nom }}</span>
+            <input v-model.number="l.heures" type="number" min="0" max="16" step="0.5" :disabled="!!verrou" aria-label="Heures" style="height: 40px"></label>
+          <label v-if="d.regle === 'tache' && l.etat !== 'absent' && voitMontants" class="champ" style="width: 110px"><span class="sr">Montant de {{ l.nom }}</span>
+            <input v-model.number="l.montant" type="number" min="0" step="10" :disabled="!!verrou" aria-label="Montant" style="height: 40px"></label>
+        </div>
+      </div>
+      <div v-if="lignes.length" class="barre-pointage">
+        <span>Présents <b>{{ compte('present') }}</b> · demi <b>{{ compte('demi') }}</b> · absents <b>{{ compte('absent') }}</b><template v-if="voitMontants"> · <b>{{ dhs(cout) }}</b></template></span>
+        <div class="ligne" style="gap: 8px; flex-wrap: wrap">
+          <button v-if="!verrou && peutSaisir" type="button" class="btn petit" @click="tousPresents">Tous présents</button>
+          <button v-if="d.pointage && !d.pointage.valide_le && can('pointage', 'valider')" type="button" class="btn petit" @click="valider">Valider</button>
+          <button v-if="!verrou && peutSaisir" type="button" class="btn or" :disabled="envoi" @click="enregistrer">{{ d.pointage ? 'Enregistrer les changements' : 'Envoyer le pointage' }}</button>
+        </div>
+      </div>
+      <div v-if="erreur" class="alerte" role="alert">{{ erreur }}</div>
+
+      <details v-if="peutSaisir" class="repli">
+        <summary>Ajouter un ouvrier à ce chantier</summary>
+        <form class="formulaire" style="margin-top: 12px" @submit.prevent="ajouterOuvrier">
+          <label class="champ">Nom<input v-model="nouvel.nom" required maxlength="120"></label>
+          <label class="champ">Métier<input v-model="nouvel.metier" list="metiers" maxlength="60" placeholder="Maçon, ferrailleur…"></label>
+          <datalist id="metiers"><option v-for="m in METIERS" :key="m" :value="m" /></datalist>
+          <label class="champ">Téléphone<input v-model="nouvel.telephone" type="tel"></label>
+          <label v-if="voitMontants" class="champ">{{ d.regle === 'heure' ? 'Tarif par heure (Dhs)' : 'Tarif par jour (Dhs)' }}<input v-model="nouvel.tarif" type="number" min="0" step="5"></label>
+          <div class="large pied-fenetre"><button class="btn noir">Ajouter</button></div>
+        </form>
+      </details>
+
+      <details v-if="voitMontants" class="repli" @toggle="(e) => e.target.open && chargerPaie()">
+        <summary>Paie de la période</summary>
+        <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px">
+          <div class="ligne" style="flex-wrap: wrap">
+            <label class="champ">Du<input v-model="paie.debut" type="date"></label>
+            <label class="champ">Au<input v-model="paie.fin" type="date"></label>
+            <button type="button" class="btn" style="align-self: flex-end" @click="chargerPaie">Calculer</button>
+          </div>
+          <div v-if="paie.calc">
+            <div v-if="paie.calc.jours_deja_payes" class="info" style="margin-bottom: 10px">{{ paie.calc.jours_deja_payes }} jour(s) de cette période sont déjà payés.</div>
+            <div class="defile" style="border-radius: 12px">
+              <table class="tableau" style="min-width: 560px">
+                <thead><tr><th>Ouvrier</th><th class="d">Jours</th><th v-if="d.regle === 'heure'" class="d">Heures</th><th class="d">Montant</th><th class="d">Avance</th><th class="d">Net</th></tr></thead>
+                <tbody>
+                  <tr v-for="l in paie.calc.lignes" :key="l.ouvrier_id"><td><b>{{ l.nom }}</b> <span class="discret petit">{{ l.metier }}</span></td><td class="d nb">{{ nombre(l.jours, l.jours % 1 ? 1 : 0) }}</td>
+                    <td v-if="d.regle === 'heure'" class="d nb">{{ nombre(l.heures, 1) }}</td><td class="d nb">{{ nombre(l.montant) }}</td>
+                    <td class="d"><input v-model.number="paie.avances[l.ouvrier_id]" type="number" min="0" step="50" :aria-label="'Avance de ' + l.nom" style="width: 90px; height: 34px; border: 1px solid var(--trait-fort); border-radius: 8px; padding: 0 8px; text-align: right"></td>
+                    <td class="d nb"><b>{{ nombre(l.montant - (paie.avances[l.ouvrier_id] || 0)) }}</b></td></tr>
+                </tbody>
+                <tfoot><tr><td colspan="2"><b>{{ paie.calc.jours_pointes }} jour(s) pointé(s)</b></td><td v-if="d.regle === 'heure'"></td><td class="d nb"><b>{{ nombre(paie.calc.total) }}</b></td><td></td><td class="d nb"><b>{{ dhs(netPaie, 2) }}</b></td></tr></tfoot>
+              </table>
+            </div>
+            <div class="pied-fenetre" style="margin-top: 12px">
+              <button v-if="can('pointage', 'valider')" type="button" class="btn noir" :disabled="!paie.calc.jours_pointes || paie.calc.jours_deja_payes > 0" @click="cloturer">Clôturer la paie et créer l'échéance</button>
+            </div>
+          </div>
+          <div v-if="paie.calc?.paies?.length">
+            <div class="etiquette" style="margin-bottom: 6px">Paies précédentes</div>
+            <div v-for="p in paie.calc.paies" :key="p.id" class="entre petit" style="padding: 6px 0; border-top: 1px solid var(--trait-2)">
+              <span>Du {{ jj(p.debut) }} au {{ jj(p.fin) }}</span><span><b>{{ dhs(p.total, 2) }}</b> · <span :class="p.statut === 'payee' ? '' : 'discret'">{{ p.statut === 'payee' ? 'payée' : 'à payer' }}</span></span></div>
+          </div>
+        </div>
+      </details>
+    </template>
+  </section>
+</template>
+
+<script setup>
+import { ref, reactive, computed, watch, onMounted } from 'vue';
+import { api, qs } from '../api.js';
+import { can, toast, confirmDialog } from '../store.js';
+import { dhs, jj, nombre, aujourdhui, REGLES, PAIES } from '../utils.js';
+
+const props = defineProps({ chantierId: String });
+const emit = defineEmits(['change']);
+const ETATS = { present: 'Présent', demi: 'Demi', absent: 'Absent' };
+const SUIVANT = { present: 'demi', demi: 'absent', absent: 'present' };
+const METIERS = ['Maçon', 'Ferrailleur', 'Coffreur', 'Manœuvre', 'Conducteur d\'engin', 'Électricien', 'Plombier', 'Carreleur', 'Peintre', 'Menuisier', 'Gardien'];
+const jour = ref(aujourdhui()), d = ref(null), lignes = ref([]), envoi = ref(false), erreur = ref('');
+const nouvel = reactive({ nom: '', metier: '', telephone: '', tarif: '' });
+const paie = reactive({ debut: '', fin: '', calc: null, avances: {} });
+const voitMontants = computed(() => can('pointage', 'montants'));
+const peutSaisir = computed(() => can('pointage', 'ajouter'));
+const initiales = (n) => n.split(/\s+/).slice(0, 2).map((x) => x[0]).join('').toUpperCase();
+const libelleJour = computed(() => (jour.value === aujourdhui() ? 'jour' : new Date(jour.value + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })));
+const jjCourt = (x) => new Date(x + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' });
+const verrou = computed(() => {
+  const p = d.value?.pointage; if (!p) return '';
+  if (p.paie_id) return 'Ce jour est compris dans une paie : il ne peut plus être modifié.';
+  if (p.valide_le && !can('pointage', 'valider')) return `Pointage validé par ${p.valideur_nom || 'la direction'} : il ne peut plus être modifié.`;
+  return '';
+});
+const compte = (e) => lignes.value.filter((l) => l.etat === e).length;
+const cout = computed(() => lignes.value.reduce((s, l) => {
+  if (l.etat === 'absent') return s;
+  if (d.value.regle === 'journee') return s + (l.tarif || 0) * (l.etat === 'demi' ? 0.5 : 1);
+  if (d.value.regle === 'heure') return s + (l.tarif || 0) * (Number(l.heures) || 0);
+  return s + (Number(l.montant) || 0);
+}, 0));
+const netPaie = computed(() => (paie.calc ? paie.calc.lignes.reduce((s, l) => s + l.montant - (paie.avances[l.ouvrier_id] || 0), 0) : 0));
+
+async function charger() {
+  erreur.value = '';
+  try {
+    d.value = await api.get(`/chantiers/${props.chantierId}/pointage` + qs({ jour: jour.value }));
+    const existantes = new Map((d.value.pointage?.lignes || []).map((l) => [l.ouvrier_id, l]));
+    const regle = d.value.regle;
+    const base = d.value.ouvriers.map((o) => {
+      const l = existantes.get(o.id);
+      return { ouvrier_id: o.id, nom: o.nom, metier: o.metier, tarif: regle === 'heure' ? o.tarif_heure : o.tarif_jour, etat: l?.etat || 'present', heures: l?.heures ?? 8, montant: l?.montant ?? 0 };
+    });
+    for (const [id, l] of existantes) if (!base.find((b) => b.ouvrier_id === id)) base.push({ ouvrier_id: id, nom: l.nom, metier: l.metier, tarif: l.tarif, etat: l.etat, heures: l.heures ?? 8, montant: l.montant ?? 0 });
+    lignes.value = base;
+    if (!paie.debut) periodeParDefaut();
+  } catch (e) { erreur.value = e.message; }
+}
+function periodeParDefaut() {
+  const fin = new Date(Date.now() - 86400000);
+  const n = { semaine: 6, quinzaine: 14, mois: 29 }[d.value.periodicite_paie] || 14;
+  const debut = new Date(fin.getTime() - n * 86400000);
+  paie.fin = fin.toISOString().slice(0, 10); paie.debut = debut.toISOString().slice(0, 10);
+}
+function tourner(l) { l.etat = SUIVANT[l.etat]; }
+function tousPresents() { for (const l of lignes.value) l.etat = 'present'; }
+async function enregistrer() {
+  erreur.value = ''; envoi.value = true;
+  try {
+    await api.put(`/chantiers/${props.chantierId}/pointage/${jour.value}`, { lignes: lignes.value.map((l) => ({ ouvrier_id: l.ouvrier_id, etat: l.etat, heures: l.heures, montant: l.montant })) });
+    toast('Pointage envoyé'); await charger(); emit('change');
+  } catch (e) { erreur.value = e.message; } finally { envoi.value = false; }
+}
+async function valider() {
+  try { await api.post(`/pointages/${d.value.pointage.id}/valider`); toast('Pointage validé'); await charger(); emit('change'); } catch (e) { erreur.value = e.message; }
+}
+async function ajouterOuvrier() {
+  try {
+    const corps = { nom: nouvel.nom, metier: nouvel.metier, telephone: nouvel.telephone };
+    if (voitMontants.value && nouvel.tarif !== '') corps[d.value.regle === 'heure' ? 'tarif_heure' : 'tarif_jour'] = nouvel.tarif;
+    await api.post(`/chantiers/${props.chantierId}/ouvriers`, corps);
+    Object.assign(nouvel, { nom: '', metier: '', telephone: '', tarif: '' }); toast('Ouvrier ajouté'); await charger();
+  } catch (e) { erreur.value = e.message; }
+}
+async function chargerPaie() {
+  if (!paie.debut || !paie.fin) return;
+  try { paie.calc = await api.get(`/chantiers/${props.chantierId}/paie` + qs({ debut: paie.debut, fin: paie.fin })); paie.avances = {}; }
+  catch (e) { erreur.value = e.message; }
+}
+async function cloturer() {
+  if (!(await confirmDialog(`Clôturer la paie du ${jj(paie.debut)} au ${jj(paie.fin)} pour ${dhs(netPaie.value, 2)} ?\nLes pointages de la période ne pourront plus être modifiés. Une échéance « paie » sera créée.`, 'Clôturer'))) return;
+  try {
+    const avances = Object.fromEntries(Object.entries(paie.avances).filter(([, v]) => v > 0));
+    await api.post(`/chantiers/${props.chantierId}/paies`, { debut: paie.debut, fin: paie.fin, avances });
+    toast('Paie clôturée'); await chargerPaie(); await charger(); emit('change');
+  } catch (e) { erreur.value = e.message; }
+}
+onMounted(charger);
+watch(jour, charger);
+</script>
+
+<style scoped>
+.liste-ouvriers { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+.ouvrier { display: flex; gap: 8px; align-items: center; }
+.bouton-ouvrier { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; border-radius: 14px; border: 1.5px solid var(--or-2); background: var(--carte); cursor: pointer; font: inherit; color: inherit; }
+.bouton-ouvrier:disabled { cursor: default; }
+.ouvrier.demi .bouton-ouvrier { background: var(--or-fond); border-color: var(--trait); }
+.ouvrier.absent .bouton-ouvrier { background: var(--fond); border-color: var(--trait); color: var(--texte-2); }
+.etat { padding: 6px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--encre); color: var(--or-2); white-space: nowrap; }
+.ouvrier.demi .etat { background: var(--or-1); color: #fff; }
+.ouvrier.absent .etat { background: var(--trait-fort); color: #3A3732; }
+.barre-pointage { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 14px; background: var(--encre); color: #fff; position: sticky; bottom: 12px; z-index: 5; }
+.barre-pointage b { color: var(--or-2); }
+.repli { border-top: 1px solid var(--trait-2); padding-top: 12px; }
+.repli summary { cursor: pointer; font-weight: 600; }
+@media (max-width: 860px) { .liste-ouvriers { grid-template-columns: minmax(0, 1fr); } .barre-pointage { bottom: 76px; } }
+</style>

@@ -30,6 +30,10 @@
 
       <div class="zone-fil">
         <section class="colonne-fil" aria-label="Messages">
+          <PanneauPointage v-if="salon === 'pointage'" :chantier-id="id" @change="actualiser" />
+          <PanneauGasoil v-if="salon === 'gasoil'" :chantier-id="id" :ouvrir="$route.query.nouveau === '1'" @change="actualiser" />
+          <ListeEcheances v-if="salon === 'echeances'" :chantier-id="id" @change="actualiser" />
+          <div v-if="['pointage', 'gasoil', 'echeances'].includes(salon)" class="etiquette" style="margin-top: 6px">Dans le salon</div>
           <Composeur v-if="salonsEcriture.length && (!salon || salonCourant?.ajouter)" :chantier-id="id" :salons="salonsEcriture" :salon-fixe="salon" @envoye="nouveau" />
           <div v-if="!messages.length && charge" class="vide carte">Aucun message{{ salonCourant ? ' dans ce salon' : '' }} pour le moment.</div>
           <Message v-for="m in messages" :key="m.id" :m="m" :avec-salon="!salon" @supprimer="supprimer" @photo="(f) => (photo = f)" />
@@ -80,6 +84,9 @@ import Message from '../components/Message.vue';
 import Composeur from '../components/Composeur.vue';
 import ChantierForm from '../components/ChantierForm.vue';
 import Visionneuse from '../components/Visionneuse.vue';
+import PanneauPointage from '../components/PanneauPointage.vue';
+import PanneauGasoil from '../components/PanneauGasoil.vue';
+import ListeEcheances from '../components/ListeEcheances.vue';
 
 const props = defineProps({ id: String, salon: String });
 const c = ref(null), erreur = ref(''), messages = ref([]), charge = ref(false), chargement = ref(false), encore = ref(false);
@@ -125,6 +132,7 @@ async function supprimer(m) {
   try { await api.del(`/messages/${m.id}`); messages.value = messages.value.filter((x) => x.id !== m.id); }
   catch (e) { toast(e.message); }
 }
+async function actualiser() { await charger(); await chargerChantier(); }
 async function apresEdition() { edition.value = false; await chargerChantier(); state.me = await api.get('/auth/me'); }
 
 // rafraîchissement discret toutes les 30 s tant que la page est ouverte

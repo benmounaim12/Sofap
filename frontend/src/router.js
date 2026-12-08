@@ -4,6 +4,8 @@ import { state, can } from './store.js';
 const routes = [
   { path: '/', name: 'mur', component: () => import('./pages/Mur.vue'), meta: { titre: 'Chantiers' } },
   { path: '/chantiers/:id/:salon?', name: 'chantier', component: () => import('./pages/Chantier.vue'), props: true },
+  { path: '/terrain', name: 'terrain', component: () => import('./pages/Terrain.vue') },
+  { path: '/echeances', name: 'echeances', component: () => import('./pages/Echeances.vue'), meta: { droit: ['echeances', 'voir'] } },
   { path: '/equipe', name: 'equipe', component: () => import('./pages/Equipe.vue'), meta: { droit: ['utilisateurs', 'voir'] } },
   { path: '/parametres', name: 'parametres', component: () => import('./pages/Parametres.vue'), meta: { droitUn: [['parametres', 'voir'], ['journal', 'voir']] } },
   { path: '/compte', name: 'compte', component: () => import('./pages/Compte.vue') },
