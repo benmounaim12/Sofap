@@ -3,6 +3,8 @@ import { state, can } from './store.js';
 
 const routes = [
   { path: '/', name: 'mur', component: () => import('./pages/Mur.vue'), meta: { titre: 'Chantiers' } },
+  { path: '/chantiers/:id/bordereau', name: 'bordereau', component: () => import('./pages/Bordereau.vue'), props: true, meta: { droit: ['decomptes', 'voir'] } },
+  { path: '/decomptes/:id', name: 'decompte', component: () => import('./pages/Decompte.vue'), props: true, meta: { droit: ['decomptes', 'voir'] } },
   { path: '/chantiers/:id/:salon?', name: 'chantier', component: () => import('./pages/Chantier.vue'), props: true },
   { path: '/terrain', name: 'terrain', component: () => import('./pages/Terrain.vue') },
   { path: '/echeances', name: 'echeances', component: () => import('./pages/Echeances.vue'), meta: { droit: ['echeances', 'voir'] } },

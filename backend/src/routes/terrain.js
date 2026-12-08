@@ -338,6 +338,10 @@ terrainRouter.post('/echeances/:id/regler', need('echeances', 'valider'), wrap(a
       [e.id, 'reglee', date, str(req.body?.mode, 30), str(req.body?.reference, 60)]);
     if (e.message_id) await cl.query(`UPDATE messages SET resume = resume || jsonb_build_object('reglee_le', $2::text) WHERE id = $1`, [e.message_id, date]);
     if (e.objet_type === 'paie') await cl.query(`UPDATE paies SET statut = 'payee', payee_le = $2 WHERE id = $1`, [e.objet_id, date]);
+    if (e.objet_type === 'decompte') {
+      const d = (await cl.query(`UPDATE decomptes SET statut = 'paye', paye_le = $2 WHERE id = $1 RETURNING message_id`, [e.objet_id, date])).rows[0];
+      if (d?.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"statut": "paye"}'::jsonb WHERE id = $1`, [d.message_id]);
+    }
   });
   await journaliser(req.ctx, { action: 'validation', entite: 'echeance', entiteId: e.id, libelle: `Échéance réglée : « ${e.libelle} » ${dhs(e.montant)} le ${jj(date)}` });
   res.json({ ok: true });

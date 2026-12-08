@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { pool } from '../src/db.js';
 import { hash } from '../src/auth.js';
 import { migrate } from './migrate.js';
+import { calculerDecompte } from '../src/routes/decomptes.js';
 
 export const MOT_DE_PASSE_DEMO = 'Sofap2026!';
 
@@ -41,6 +42,7 @@ export async function seedDemo() {
     await msg(nawras, 'travaux', nourdine, 'Livraison du béton retardée d\'une heure, l\'équipe avance sur le ferraillage.', 35);
     await seedTerrain(c, { jnane, nawras, ahmed, nourdine, bilal });
     await seedAchats(c, { jnane, nawras, ahmed, nourdine, bilal, ibrahim });
+    await seedDecomptes(c, { jnane, nawras, ibrahim });
     await c.query('COMMIT');
     return { ibrahim, bilal, ahmed, nourdine, jnane, nawras };
   } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
@@ -91,7 +93,6 @@ async function seedTerrain(c, { jnane, nawras, ahmed, nourdine, bilal }) {
   }
   const ech = [[jnane, 'fournisseur', 'payer', 'Traite fournisseur acier', 'Fournisseur acier (fictif)', 86400, 3, 'traite'],
     [jnane, 'fournisseur', 'payer', 'Chèque fournisseur béton prêt à l\'emploi', 'Centrale à béton (fictif)', 42800, -2, 'chèque'],
-    [nawras, 'decompte', 'encaisser', 'Encaissement du décompte n° 2', 'Maître d\'ouvrage', 512000, 10, 'virement'],
     [nawras, 'caution', 'payer', 'Renouvellement de la caution de bonne exécution', 'Banque', 3500, 21, null]];
   for (const [ch, type, sens, libelle, benef, montant, dans, mode] of ech) {
     const d = new Date(Date.now() + dans * 86400000).toISOString().slice(0, 10);
@@ -150,6 +151,51 @@ async function seedAchats(c, { jnane, nawras, ahmed, nourdine, bilal, ibrahim })
   const mid = (await c.query(`INSERT INTO messages (chantier_id, salon, auteur_id, texte, objet_type, objet_id, resume, cree_le) VALUES ($1,'budget',$2,'Pour le coffrage du bloc C','mouvement',$3,$4, now() - interval '2 hours') RETURNING id`,
     [jnane, ahmed, d.id, JSON.stringify({ libelle: 'Demande de matériel au dépôt', lignes: [{ article: 'Planche de coffrage 4 m', unite: 'u', quantite: 40 }, { article: 'Clous 70 mm', unite: 'kg', quantite: 10 }] })])).rows[0].id;
   await c.query('UPDATE demandes_materiel SET message_id = $2 WHERE id = $1', [d.id, mid]);
+}
+
+// Bordereaux des prix et décomptes (quantités et prix fictifs)
+async function seedDecomptes(c, { jnane, nawras, ibrahim }) {
+  const bordereaux = {
+    [nawras]: [['Terrassement', '1.1', 'Terrassements généraux', 'm³', 1200, 45, [800, 1200, 1200]], ['Gros œuvre', '2.1', 'Béton armé en fondations', 'm³', 320, 1450, [200, 320, 320]],
+      ['Gros œuvre', '2.2', 'Béton armé poteaux et poutres', 'm³', 260, 1650, [40, 140, 200]], ['Gros œuvre', '2.3', 'Dalles et planchers', 'm²', 2400, 240, [0, 600, 1000]],
+      ['Maçonnerie', '3.1', 'Maçonnerie d\'agglos 20 cm', 'm²', 3100, 120, [0, 0, 500]], ['Maçonnerie', '3.2', 'Enduits intérieurs', 'm²', 6200, 55, [0, 0, 0]]],
+    [jnane]: [['Terrassement', '1.1', 'Décapage et terrassements', 'm³', 2600, 42, [2600, 2600]], ['Gros œuvre', '2.1', 'Béton armé en fondations', 'm³', 540, 1420, [540, 540]],
+      ['Gros œuvre', '2.2', 'Béton armé poteaux et poutres', 'm³', 610, 1620, [300, 420]], ['Gros œuvre', '2.3', 'Dalles et planchers', 'm²', 5200, 235, [1800, 3100]],
+      ['Maçonnerie', '3.1', 'Maçonnerie d\'agglos 20 cm', 'm²', 7400, 118, [900, 2600]], ['Second œuvre', '4.1', 'Carrelage et revêtements', 'm²', 4800, 190, [0, 0]]],
+  };
+  for (const [ch, lignes] of Object.entries(bordereaux)) {
+    const ids = [];
+    for (const [k, [chap, num, des, u, qte, pu]] of lignes.entries())
+      ids.push((await c.query('INSERT INTO prix_marche (chantier_id, ordre, numero, chapitre, designation, unite, quantite_marche, prix_unitaire_ht) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id', [ch, k, num, chap, des, u, qte, pu])).rows[0].id);
+    const total = lignes.reduce((s, l) => s + l[4] * l[5], 0);
+    await c.query('UPDATE chantiers SET montant_marche_ht = $2 WHERE id = $1', [ch, total]);
+    const nb = lignes[0][6].length; let deja = 0;
+    const dernierEnvoye = ch === nawras ? nb - 2 : nb - 1;
+    for (let n = 0; n < nb; n++) {
+      const brouillon = ch === nawras && n === nb - 1;
+      const date = new Date(Date.now() - (nb - n) * 30 * 86400000 + (brouillon ? 28 : 0) * 86400000).toISOString().slice(0, 10);
+      const ls = lignes.map((l, k) => ({ prix_id: ids[k], quantite_precedente: n ? l[6][n - 1] : 0, quantite_cumulee: l[6][n], prix_unitaire_ht: l[5] }));
+      const r = calculerDecompte({ lignes: ls, retenuePct: 7, tauxTva: 20, dejaHt: deja });
+      const d = (await c.query(`INSERT INTO decomptes (chantier_id, numero, date_situation, statut, retenue_garantie_pct, taux_tva, travaux_cumules_ht, retenue, net_cumule_ht, deja_decompte_ht, ce_decompte_ht, tva, net_a_payer_ttc, envoye_le, paye_le, auteur_id)
+        VALUES ($1,$2,$3,$4,7,20,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
+        [ch, n + 1, date, brouillon ? 'brouillon' : (n < dernierEnvoye ? 'paye' : 'envoye'), r.travaux_cumules_ht, r.retenue, r.net_cumule_ht, r.deja_decompte_ht, r.ce_decompte_ht, r.tva, r.net_a_payer_ttc,
+          brouillon ? null : date, !brouillon && n < dernierEnvoye ? date : null, ibrahim])).rows[0];
+      for (const l of ls) await c.query('INSERT INTO decompte_lignes (decompte_id, prix_id, quantite_precedente, quantite_cumulee, prix_unitaire_ht, montant_cumule_ht) VALUES ($1,$2,$3,$4,$5,$6)',
+        [d.id, l.prix_id, l.quantite_precedente, l.quantite_cumulee, l.prix_unitaire_ht, Math.round(l.quantite_cumulee * l.prix_unitaire_ht * 100) / 100]);
+      if (!brouillon) {
+        deja = Math.round((deja + r.ce_decompte_ht) * 100) / 100;
+        const paye = n < dernierEnvoye;
+        const mid = (await c.query(`INSERT INTO messages (chantier_id, salon, auteur_id, objet_type, objet_id, resume, cree_le) VALUES ($1,'decomptes',$2,'decompte',$3,$4, $5::date + time '17:00') RETURNING id`,
+          [ch, ibrahim, d.id, JSON.stringify({ numero: n + 1, date, statut: paye ? 'paye' : 'envoye', net_a_payer: r.net_a_payer_ttc, travaux_cumules: r.travaux_cumules_ht }), date])).rows[0].id;
+        const echeance = new Date(new Date(date).getTime() + 60 * 86400000).toISOString().slice(0, 10);
+        const e = (await c.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, mode, statut, reglee_le, objet_type, objet_id, auteur_id)
+          VALUES ($1,'decompte','encaisser',$2,'Maître d''ouvrage',$3,$4,'virement',$5,$6,'decompte',$7,$8) RETURNING id`,
+          [ch, `Encaissement du décompte n° ${n + 1}`, r.net_a_payer_ttc, echeance, paye ? 'reglee' : 'a_venir', paye ? echeance : null, d.id, ibrahim])).rows[0];
+        await c.query('UPDATE decomptes SET message_id = $2, echeance_id = $3 WHERE id = $1', [d.id, mid, e.id]);
+        await c.query('UPDATE chantiers SET avancement = round($2 / montant_marche_ht * 100, 2) WHERE id = $1', [ch, r.travaux_cumules_ht]);
+      }
+    }
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

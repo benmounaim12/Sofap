@@ -21,6 +21,6 @@ export function notify(message) {
 }
 let t;
 export function toast(msg) { state.toast = msg; clearTimeout(t); t = setTimeout(() => { state.toast = ''; }, 3200); }
-export function promptDialog(message, label = 'Valider', placeholder = '') {
-  return new Promise((resolve) => { state.dialog = { message, label, info: false, saisie: '', placeholder, resolve }; });
+export function promptDialog(message, label = 'Valider', placeholder = '', valeur = '') {
+  return new Promise((resolve) => { state.dialog = { message, label, info: false, saisie: valeur, placeholder, resolve }; });
 }

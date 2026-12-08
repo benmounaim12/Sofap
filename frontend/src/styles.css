@@ -37,7 +37,7 @@ h3 { font-size: 18px; }
 .etiquette { font-size: 11px; letter-spacing: 0.14em; color: var(--texte-2); font-weight: 600; text-transform: uppercase; }
 .discret { color: var(--texte-2); }
 .petit { font-size: 12.5px; }
-.nb { font-variant-numeric: tabular-nums; }
+.nb { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ----- Coquille ----- */

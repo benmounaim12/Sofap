@@ -34,9 +34,10 @@
           <PanneauGasoil v-if="salon === 'gasoil'" :chantier-id="id" :ouvrir="$route.query.nouveau === '1'" @change="actualiser" />
           <ListeEcheances v-if="salon === 'echeances'" :chantier-id="id" @change="actualiser" />
           <PanneauBudget v-if="salon === 'budget'" :chantier-id="id" @change="actualiser" />
+          <PanneauDecomptes v-if="salon === 'decomptes' && can('decomptes', 'montants')" :chantier-id="id" />
           <div v-if="salon === 'factures'" class="carte entre" style="flex-wrap: wrap"><span>Les factures envoyées ici sont lues automatiquement puis vérifiées par la direction.</span>
             <RouterLink v-if="can('factures', 'ajouter')" :to="`/factures/nouvelle?chantier=${id}`" class="btn or"><Icone nom="photo" />Photo d'une facture</RouterLink></div>
-          <div v-if="['pointage', 'gasoil', 'echeances', 'budget'].includes(salon)" class="etiquette" style="margin-top: 6px">Dans le salon</div>
+          <div v-if="['pointage', 'gasoil', 'echeances', 'budget', 'decomptes'].includes(salon)" class="etiquette" style="margin-top: 6px">Dans le salon</div>
           <Composeur v-if="salonsEcriture.length && (!salon || salonCourant?.ajouter)" :chantier-id="id" :salons="salonsEcriture" :salon-fixe="salon" @envoye="nouveau" />
           <div v-if="!messages.length && charge" class="vide carte">Aucun message{{ salonCourant ? ' dans ce salon' : '' }} pour le moment.</div>
           <Message v-for="m in messages" :key="m.id" :m="m" :avec-salon="!salon" @supprimer="supprimer" @photo="(f) => (photo = f)" />
@@ -91,6 +92,7 @@ import PanneauPointage from '../components/PanneauPointage.vue';
 import PanneauGasoil from '../components/PanneauGasoil.vue';
 import ListeEcheances from '../components/ListeEcheances.vue';
 import PanneauBudget from '../components/PanneauBudget.vue';
+import PanneauDecomptes from '../components/PanneauDecomptes.vue';
 
 const props = defineProps({ id: String, salon: String });
 const c = ref(null), erreur = ref(''), messages = ref([]), charge = ref(false), chargement = ref(false), encore = ref(false);
