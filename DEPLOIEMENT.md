@@ -13,7 +13,7 @@ Enregistrement `A` : nom choisi (ex. `sofap`) → même adresse IP que `gestion`
 ## 2. Ajouter SOFAP au Caddy partagé (dans ~/gestion)
 Dans `~/gestion/deploy/Caddyfile`, ajouter à la fin :
 ```
-# SOFAP — suivi de chantiers (dépôt SOFAP_Chantiers, lancé dans ~/sofap, sur le réseau veridis_web)
+# SOFAP — suivi de chantiers (dépôt Sofap, lancé dans ~/sofap, sur le réseau veridis_web)
 {$SOFAP_DOMAIN} {
 	encode gzip
 	request_body {
@@ -32,7 +32,7 @@ echo 'SOFAP_DOMAIN=sofap.veridis.ma' >> .env
 
 ## 3. Installer SOFAP — dans ~/sofap
 ```
-cd ~ && git clone https://github.com/benmounaim12/SOFAP_Chantiers.git sofap && cd sofap
+cd ~ && git clone https://github.com/benmounaim12/Sofap.git sofap && cd sofap
 cp deploy/env.production.example .env && nano .env     # secrets : openssl rand -hex 24
 chmod 600 .env
 docker compose -f docker-compose.prod.yml up -d --build
