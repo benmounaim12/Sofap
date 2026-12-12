@@ -7,7 +7,7 @@ import { journaliser } from '../audit.js';
 
 export const adminRouter = Router();
 
-const MODULE_LIBELLES = { ...SALON_LIBELLES, chantiers: 'Chantiers', depot: 'Dépôt central', fournisseurs: 'Fournisseurs',
+const MODULE_LIBELLES = { ...SALON_LIBELLES, chantiers: 'Chantiers', depot: 'Dépôt central', fournisseurs: 'Fournisseurs', clients: 'Clients et projets', banque: 'Banque et caisse',
   utilisateurs: 'Utilisateurs', roles: 'Rôles et droits', journal: 'Journal d\'activité', parametres: 'Paramètres de la société' };
 const ACTION_LIBELLES = { voir: 'Voir', tous: 'Tous les chantiers', ajouter: 'Ajouter', modifier: 'Modifier', valider: 'Valider',
   montants: 'Voir les montants', supprimer: 'Supprimer' };

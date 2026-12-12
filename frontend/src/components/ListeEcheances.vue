@@ -30,6 +30,23 @@
       </div>
     </div>
 
+    <div v-if="reglement" class="voile" @click.self="reglement = null">
+      <form class="fenetre" role="dialog" aria-modal="true" @submit.prevent="confirmerReglement">
+        <div class="entre"><h2>{{ reglement.e.sens === 'encaisser' ? 'Encaissement' : 'Règlement' }}</h2><button type="button" class="btn rond" aria-label="Fermer" @click="reglement = null"><Icone nom="fermer" /></button></div>
+        <p style="margin: 0"><b>{{ reglement.e.libelle }}</b> — {{ dhs(reglement.e.montant, 2) }}</p>
+        <div class="formulaire">
+          <label class="champ">Date<input v-model="reglement.date" type="date" required></label>
+          <label class="champ">Mode<select v-model="reglement.mode"><option :value="null">—</option><option v-for="m in MODES" :key="m">{{ m }}</option></select></label>
+          <label class="champ">N° de chèque, traite ou virement<input v-model="reglement.reference" maxlength="60"></label>
+          <label v-if="comptes.length" class="champ">Compte {{ reglement.e.sens === 'encaisser' ? 'crédité' : 'débité' }}<select v-model="reglement.compte_id">
+            <option :value="null">— Ne pas passer en banque —</option><option v-for="c in comptes" :key="c.id" :value="c.id">{{ c.nom }}</option></select></label>
+        </div>
+        <div v-if="comptes.length && !reglement.compte_id" class="petit discret">Sans compte, le règlement n'apparaîtra pas dans la banque ni dans le rapprochement.</div>
+        <div v-if="erreur" class="alerte">{{ erreur }}</div>
+        <div class="pied-fenetre"><button type="button" class="btn" @click="reglement = null">Annuler</button><button class="btn noir">{{ reglement.e.sens === 'encaisser' ? 'Encaissée' : 'Réglée' }}</button></div>
+      </form>
+    </div>
+
     <div v-if="edition" class="voile" @click.self="edition = null">
       <form class="fenetre" role="dialog" aria-modal="true" @submit.prevent="enregistrer">
         <div class="entre"><h2>{{ edition.id ? 'Modifier l\'échéance' : 'Nouvelle échéance' }}</h2><button type="button" class="btn rond" aria-label="Fermer" @click="edition = null"><Icone nom="fermer" /></button></div>
@@ -38,6 +55,7 @@
         <div class="formulaire">
           <label class="champ large">Objet<input v-model="edition.libelle" required maxlength="200" placeholder="ex. Traite fournisseur acier"></label>
           <label class="champ">Type<select v-model="edition.type"><option v-for="(l, k) in TYPES" :key="k" :value="k">{{ l }}</option></select></label>
+          <label v-if="edition.sens === 'payer' && fournisseurs.length" class="champ">Fournisseur<select v-model="edition.fournisseur_id"><option :value="null">—</option><option v-for="f in fournisseurs" :key="f.id" :value="f.id">{{ f.nom }}</option></select></label>
           <label class="champ">{{ edition.sens === 'encaisser' ? 'Payeur' : 'Bénéficiaire' }}<input v-model="edition.beneficiaire" maxlength="200"></label>
           <label class="champ">Montant (Dhs)<input v-model="edition.montant" type="number" min="0" step="0.01" required></label>
           <label class="champ">Date d'échéance<input v-model="edition.date_echeance" type="date" required></label>
@@ -82,10 +100,24 @@ async function enregistrer() {
     edition.value = null; toast('Échéance enregistrée'); await charger(); emit('change');
   } catch (e) { erreur.value = e.message; }
 }
+// Règlement : date, mode, n° et compte bancaire (ou caisse) — l'opération arrive dans la banque
+const reglement = ref(null), comptes = ref([]), fournisseurs = ref([]);
 async function regler(e) {
-  if (!(await confirmDialog(`${e.sens === 'encaisser' ? 'Encaissement' : 'Règlement'} de « ${e.libelle} » ${e.montant != null ? dhs(e.montant, 2) : ''} aujourd'hui ?`, 'Confirmer'))) return;
-  try { await api.post(`/echeances/${e.id}/regler`, {}); toast('Échéance réglée'); await charger(); emit('change'); } catch (x) { toast(x.message); }
+  if (!comptes.value.length) comptes.value = await api.get('/banque/comptes/choix').catch(() => []);
+  const especes = e.mode === 'espèces';
+  const defaut = comptes.value.find((c) => (especes ? c.type === 'caisse' : c.principal)) || comptes.value.find((c) => c.type === 'banque') || null;
+  erreur.value = '';
+  reglement.value = { e, date: aujourdhui(), mode: e.mode || null, reference: e.reference || '', compte_id: defaut?.id || null };
 }
+async function confirmerReglement() {
+  const r = reglement.value; erreur.value = '';
+  try {
+    await api.post(`/echeances/${r.e.id}/regler`, { date: r.date, mode: r.mode, reference: r.reference, compte_id: r.compte_id });
+    reglement.value = null; toast(r.e.sens === 'encaisser' ? 'Encaissement enregistré' : 'Règlement enregistré'); await charger(); emit('change');
+  } catch (x) { erreur.value = x.message; }
+}
+watch(() => reglement.value?.mode, (m) => { if (!reglement.value || !comptes.value.length) return; if (m === 'espèces') { const c = comptes.value.find((x) => x.type === 'caisse'); if (c) reglement.value.compte_id = c.id; } });
+watch(edition, async (v) => { if (v && !fournisseurs.value.length && (can('fournisseurs', 'voir') || can('factures', 'voir'))) fournisseurs.value = await api.get('/fournisseurs').catch(() => []); });
 async function annuler() {
   if (!(await confirmDialog('Annuler cette échéance ?', 'Annuler l\'échéance'))) return;
   try { await api.del(`/echeances/${edition.value.id}`); edition.value = null; await charger(); emit('change'); } catch (x) { erreur.value = x.message; }

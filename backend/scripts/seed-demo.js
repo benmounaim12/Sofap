@@ -30,6 +30,13 @@ export async function seedDemo() {
     const nawras = await chantier('CH-02', 'Nawras Hills', { mo: 'Maître d\'ouvrage (à renseigner)', ville: 'Tanger', marche: 6200000, budget: 5300000,
       debut: '2026-06-15', fin: '2027-09-30', avancement: 41, chef: nourdine, regle: 'journee', paie: 'semaine' });
     await c.query('INSERT INTO chantier_acces (chantier_id, utilisateur_id) VALUES ($1,$2), ($3,$4)', [jnane, ahmed, nawras, nourdine]);
+    // Clients et projets (fictifs) : un promoteur, deux projets
+    const client = (await c.query(`INSERT INTO clients (code, nom, type, ville, telephone, delai_paiement_jours) VALUES ('CL-01', 'Promoteur Démo SA', 'prive', 'Tanger', '05 39 00 00 00', 60) RETURNING id`)).rows[0].id;
+    const projet = async (code, nom) => (await c.query('INSERT INTO projets (code, client_id, nom, ville) VALUES ($1,$2,$3,\'Tanger\') RETURNING id', [code, client, nom])).rows[0].id;
+    await c.query('UPDATE chantiers SET projet_id = $2, maitre_ouvrage = $3 WHERE id = $1', [jnane, await projet('PR-01', 'Résidence Jnane Azzahrae'), 'Promoteur Démo SA']);
+    await c.query('UPDATE chantiers SET projet_id = $2, maitre_ouvrage = $3 WHERE id = $1', [nawras, await projet('PR-02', 'Lotissement Nawras Hills'), 'Promoteur Démo SA']);
+    await c.query(`INSERT INTO comptes_bancaires (type, nom, banque, solde_initial, date_solde_initial, principal) VALUES
+      ('banque', 'Banque Démo — compte courant', 'Banque Démo', 850000, '2026-01-01', true), ('caisse', 'Caisse du siège', NULL, 20000, '2026-01-01', false)`);
 
     const msg = (ch, salon, auteur, texte, ilYaMin) => c.query(
       `INSERT INTO messages (chantier_id, salon, auteur_id, texte, cree_le) VALUES ($1,$2,$3,$4, now() - ($5 || ' minutes')::interval)`, [ch, salon, auteur, texte, String(ilYaMin)]);
@@ -43,6 +50,7 @@ export async function seedDemo() {
     await seedTerrain(c, { jnane, nawras, ahmed, nourdine, bilal });
     await seedAchats(c, { jnane, nawras, ahmed, nourdine, bilal, ibrahim });
     await seedDecomptes(c, { jnane, nawras, ibrahim });
+    await c.query('UPDATE echeances e SET fournisseur_id = f.fournisseur_id FROM factures f WHERE f.echeance_id = e.id AND e.fournisseur_id IS NULL');
     await c.query('COMMIT');
     return { ibrahim, bilal, ahmed, nourdine, jnane, nawras };
   } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }

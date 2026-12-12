@@ -31,7 +31,7 @@
           <div class="nom">{{ c.nom }}</div>
         </div>
         <div class="corps">
-          <div class="discret petit">{{ [c.maitre_ouvrage, c.ville].filter(Boolean).join(' · ') || '—' }}</div>
+          <div class="discret petit">{{ [c.client_nom ? c.client_nom + (c.projet_nom && c.projet_nom !== c.nom ? ' — ' + c.projet_nom : '') : c.maitre_ouvrage, c.ville].filter(Boolean).join(' · ') || '—' }}</div>
           <div class="grille g2" style="gap: 16px">
             <div><div class="entre petit"><span>Avancement</span><b>{{ pct(c.avancement) }}</b></div><div class="jauge"><div :style="{ width: c.avancement + '%' }"></div></div></div>
             <div v-if="c.budget_consomme != null"><div class="entre petit"><span>Budget consommé</span><b :style="{ color: aSurveiller(c) ? 'var(--rouge)' : '' }">{{ pct(c.budget_consomme) }}</b></div>

@@ -284,7 +284,10 @@ function lireEcheance(b, avant = {}) {
   const e = { type: b.type ?? avant.type ?? 'fournisseur', sens: b.sens ?? avant.sens ?? 'payer', libelle: str(b.libelle, 200) ?? avant.libelle,
     beneficiaire: b.beneficiaire !== undefined ? str(b.beneficiaire, 200) : avant.beneficiaire ?? null,
     montant: b.montant !== undefined ? money(b.montant) : Number(avant.montant), date_echeance: b.date_echeance ?? avant.date_echeance,
-    mode: b.mode !== undefined ? str(b.mode, 30) : avant.mode ?? null, reference: b.reference !== undefined ? str(b.reference, 60) : avant.reference ?? null };
+    mode: b.mode !== undefined ? str(b.mode, 30) : avant.mode ?? null, reference: b.reference !== undefined ? str(b.reference, 60) : avant.reference ?? null,
+    fournisseur_id: b.fournisseur_id !== undefined ? (b.fournisseur_id || null) : avant.fournisseur_id ?? null };
+  if (e.fournisseur_id && !isUuid(e.fournisseur_id)) throw bad('Fournisseur invalide.');
+  if (e.sens !== 'payer') e.fournisseur_id = null;
   if (!TYPES_ECH.includes(e.type)) throw bad('Type d\'échéance invalide.');
   if (!['payer', 'encaisser'].includes(e.sens)) throw bad('Sens invalide.');
   if (!e.libelle) throw bad('Indiquez l\'objet de l\'échéance.');
@@ -297,8 +300,9 @@ terrainRouter.post('/chantiers/:id/echeances', need('echeances', 'ajouter'), wra
   if (!can(req.ctx, 'echeances', 'montants')) throw forbidden('Il faut voir les montants pour créer une échéance.');
   const e = lireEcheance(req.body || {});
   const id = await tx(async (cl) => {
-    const r = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, mode, reference, auteur_id)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [c.id, e.type, e.sens, e.libelle, e.beneficiaire, e.montant, e.date_echeance, e.mode, e.reference, req.ctx.id])).rows[0];
+    if (e.fournisseur_id && !e.beneficiaire) e.beneficiaire = (await cl.query('SELECT nom FROM fournisseurs WHERE id = $1', [e.fournisseur_id])).rows[0]?.nom ?? null;
+    const r = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, mode, reference, auteur_id, fournisseur_id)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [c.id, e.type, e.sens, e.libelle, e.beneficiaire, e.montant, e.date_echeance, e.mode, e.reference, req.ctx.id, e.fournisseur_id])).rows[0];
     const mid = await publier(cl, { chantierId: c.id, salon: 'echeances', auteurId: req.ctx.id, objetType: 'echeance', objetId: r.id,
       resume: { libelle: e.libelle, beneficiaire: e.beneficiaire, montant: e.montant, date_echeance: e.date_echeance, sens: e.sens, mode: e.mode } });
     await cl.query('UPDATE echeances SET message_id = $2 WHERE id = $1', [r.id, mid]);
@@ -320,8 +324,8 @@ terrainRouter.put('/echeances/:id', need('echeances', 'ajouter'), wrap(async (re
   if (!can(req.ctx, 'echeances', 'montants')) throw forbidden('Il faut voir les montants pour modifier une échéance.');
   const e = lireEcheance(req.body || {}, avant);
   await tx(async (cl) => {
-    await cl.query('UPDATE echeances SET type=$2, sens=$3, libelle=$4, beneficiaire=$5, montant=$6, date_echeance=$7, mode=$8, reference=$9 WHERE id=$1',
-      [avant.id, e.type, e.sens, e.libelle, e.beneficiaire, e.montant, e.date_echeance, e.mode, e.reference]);
+    await cl.query('UPDATE echeances SET type=$2, sens=$3, libelle=$4, beneficiaire=$5, montant=$6, date_echeance=$7, mode=$8, reference=$9, fournisseur_id=$10 WHERE id=$1',
+      [avant.id, e.type, e.sens, e.libelle, e.beneficiaire, e.montant, e.date_echeance, e.mode, e.reference, e.fournisseur_id]);
     if (avant.message_id) await majResume(cl, avant.message_id, { libelle: e.libelle, beneficiaire: e.beneficiaire, montant: e.montant, date_echeance: e.date_echeance, sens: e.sens, mode: e.mode, modifie: true });
   });
   if (Number(avant.montant) !== e.montant || avant.date_echeance !== e.date_echeance)
@@ -333,9 +337,22 @@ terrainRouter.post('/echeances/:id/regler', need('echeances', 'valider'), wrap(a
   if (e.statut !== 'a_venir') throw bad('Cette échéance est déjà réglée ou annulée.');
   const date = req.body?.date || aujourdhui();
   if (!isDate(date)) throw bad('Date invalide.');
+  const compteId = req.body?.compte_id || null;
+  if (compteId && !isUuid(compteId)) throw bad('Compte invalide.');
   await tx(async (cl) => {
-    await cl.query('UPDATE echeances SET statut = $2, reglee_le = $3, mode = COALESCE($4, mode), reference = COALESCE($5, reference) WHERE id = $1',
-      [e.id, 'reglee', date, str(req.body?.mode, 30), str(req.body?.reference, 60)]);
+    await cl.query('UPDATE echeances SET statut = $2, reglee_le = $3, mode = COALESCE($4, mode), reference = COALESCE($5, reference), compte_id = $6 WHERE id = $1',
+      [e.id, 'reglee', date, str(req.body?.mode, 30), str(req.body?.reference, 60), compteId]);
+    // Opération sur le compte bancaire (ou la caisse) choisi : apparaît dans la banque, à rapprocher avec le relevé
+    if (compteId && Number(e.montant) > 0) {
+      const cpt = (await cl.query('SELECT id FROM comptes_bancaires WHERE id = $1 AND actif', [compteId])).rows[0];
+      if (!cpt) throw bad('Compte bancaire introuvable.');
+      const maj = (await cl.query('SELECT * FROM echeances WHERE id = $1', [e.id])).rows[0];
+      const clientId = e.sens === 'encaisser' ? (await cl.query('SELECT p.client_id FROM chantiers c JOIN projets p ON p.id = c.projet_id WHERE c.id = $1', [e.chantier_id])).rows[0]?.client_id ?? null : null;
+      const nature = e.sens === 'encaisser' ? 'encaissement_client' : ({ fournisseur: 'reglement_fournisseur', paie: 'paie', impot: 'impots', caution: 'caution' }[e.type] || 'autre_sortie');
+      await cl.query(`INSERT INTO operations_bancaires (compte_id, date_operation, sens, montant, nature, libelle, mode, reference, tiers, client_id, fournisseur_id, chantier_id, echeance_id, auteur_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+        [compteId, date, e.sens === 'encaisser' ? 'credit' : 'debit', e.montant, nature, e.libelle, maj.mode, maj.reference, e.beneficiaire, clientId, e.fournisseur_id, e.chantier_id, e.id, req.ctx.id]);
+    }
     if (e.message_id) await cl.query(`UPDATE messages SET resume = resume || jsonb_build_object('reglee_le', $2::text) WHERE id = $1`, [e.message_id, date]);
     if (e.objet_type === 'paie') await cl.query(`UPDATE paies SET statut = 'payee', payee_le = $2 WHERE id = $1`, [e.objet_id, date]);
     if (e.objet_type === 'decompte') {

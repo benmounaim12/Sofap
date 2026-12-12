@@ -41,11 +41,11 @@ async function nonLus(ctx, chantierIds) {
 // ---------------- Mur des chantiers ----------------
 chantiersRouter.get('/chantiers', wrap(async (req, res) => {
   const [w, p] = filtreChantiers(req.ctx);
-  const rows = (await q(`SELECT c.*, u.nom AS chef_nom,
+  const rows = (await q(`SELECT c.*, u.nom AS chef_nom, pj.nom AS projet_nom, pj.code AS projet_code, cl.id AS client_id, cl.nom AS client_nom,
       (SELECT json_build_object('salon', m.salon, 'texte', left(m.texte, 140), 'quand', m.cree_le, 'auteur', a.nom)
          FROM messages m LEFT JOIN utilisateurs a ON a.id = m.auteur_id WHERE m.chantier_id = c.id AND m.supprime_le IS NULL AND m.salon = ANY($${p.length + 1})
          ORDER BY m.cree_le DESC LIMIT 1) AS dernier
-    FROM chantiers c LEFT JOIN utilisateurs u ON u.id = c.chef_id WHERE ${w}
+    FROM chantiers c LEFT JOIN utilisateurs u ON u.id = c.chef_id LEFT JOIN projets pj ON pj.id = c.projet_id LEFT JOIN clients cl ON cl.id = pj.client_id WHERE ${w}
     ORDER BY (c.statut = 'termine'), c.nom`, [...p, salonsVisibles(req.ctx)])).rows;
   const ids = rows.map((r) => r.id);
   const nl = await nonLus(req.ctx, ids);
@@ -99,7 +99,9 @@ function lireChantier(b, avant = {}) {
     regle_pointage: v('regle_pointage', 10) || 'journee', periodicite_paie: v('periodicite_paie', 10) || 'quinzaine',
     retenue_garantie_pct: Object.prototype.hasOwnProperty.call(b, 'retenue_garantie_pct') ? Number(b.retenue_garantie_pct) : (avant.retenue_garantie_pct ?? 7),
     chef_id: Object.prototype.hasOwnProperty.call(b, 'chef_id') ? (b.chef_id || null) : (avant.chef_id ?? null),
+    projet_id: Object.prototype.hasOwnProperty.call(b, 'projet_id') ? (b.projet_id || null) : (avant.projet_id ?? null),
   };
+  if (c.projet_id && !isUuid(c.projet_id)) throw bad('Projet invalide.');
   if (!c.nom) throw bad('Indiquez le nom du chantier.');
   if (!Number.isFinite(c.avancement) || c.avancement < 0 || c.avancement > 100) throw bad('L\'avancement doit être entre 0 et 100 %.');
   if (!Number.isFinite(c.retenue_garantie_pct) || c.retenue_garantie_pct < 0 || c.retenue_garantie_pct > 20) throw bad('Retenue de garantie invalide.');
@@ -107,10 +109,18 @@ function lireChantier(b, avant = {}) {
   return c;
 }
 const COLS = ['nom', 'maitre_ouvrage', 'adresse', 'ville', 'type_marche', 'montant_marche_ht', 'budget_ht', 'date_debut', 'date_fin_prevue', 'statut',
-  'avancement', 'regle_pointage', 'periodicite_paie', 'retenue_garantie_pct', 'chef_id'];
+  'avancement', 'regle_pointage', 'periodicite_paie', 'retenue_garantie_pct', 'chef_id', 'projet_id'];
+
+// Le maître d'ouvrage d'un chantier est le client de son projet (repris sur les décomptes)
+async function rattacherProjet(c) {
+  if (!c.projet_id) return c;
+  const p = (await q('SELECT cl.nom FROM projets p JOIN clients cl ON cl.id = p.client_id WHERE p.id = $1', [c.projet_id])).rows[0];
+  if (!p) throw bad('Projet introuvable.');
+  return { ...c, maitre_ouvrage: p.nom };
+}
 
 chantiersRouter.post('/chantiers', need('chantiers', 'ajouter'), wrap(async (req, res) => {
-  const c = lireChantier(req.body || {});
+  const c = await rattacherProjet(lireChantier(req.body || {}));
   const id = await tx(async (cl) => {
     await cl.query('LOCK TABLE chantiers IN SHARE ROW EXCLUSIVE MODE');
     const n = (await cl.query(`SELECT COALESCE(max(substring(code from 'CH-(\\d+)')::int), 0) + 1 AS n FROM chantiers`)).rows[0].n;
@@ -131,6 +141,8 @@ chantiersRouter.get('/chantiers/:id', wrap(async (req, res) => {
       ORDER BY r.verrouille DESC, r.libelle, u.nom`, [c.id])).rows.map((u) => ({ ...u, initiales: initiales(u.nom) }));
   const voitBudget = can(req.ctx, 'budget', 'montants');
   const dep = (await depensesParChantier([c.id]))[c.id];
+  if (c.projet_id) Object.assign(c, (await q(`SELECT p.nom AS projet_nom, p.code AS projet_code, cl.id AS client_id, cl.nom AS client_nom
+    FROM projets p JOIN clients cl ON cl.id = p.client_id WHERE p.id = $1`, [c.projet_id])).rows[0]);
   if (!voitBudget) { delete c.montant_marche_ht; delete c.budget_ht; }
   res.json({ ...c, depenses_ht: voitBudget ? dep : undefined, budget_consomme: c.budget_ht > 0 ? Math.round((dep / c.budget_ht) * 1000) / 10 : null,
     equipe, non_lus: (await nonLus(req.ctx, [c.id]))[c.id] || {},
@@ -139,7 +151,7 @@ chantiersRouter.get('/chantiers/:id', wrap(async (req, res) => {
 
 chantiersRouter.put('/chantiers/:id', need('chantiers', 'modifier'), wrap(async (req, res) => {
   const avant = await chantierAccessible(req.ctx, req.params.id);
-  const c = lireChantier(req.body || {}, avant);
+  const c = await rattacherProjet(lireChantier(req.body || {}, avant));
   await q(`UPDATE chantiers SET ${COLS.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [avant.id, ...COLS.map((k) => c[k])]);
   if (c.chef_id) await q('INSERT INTO chantier_acces (chantier_id, utilisateur_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [avant.id, c.chef_id]);
   await journaliser(req.ctx, { action: 'modification', entite: 'chantier', entiteId: avant.id, libelle: `Chantier ${c.nom} modifié` });

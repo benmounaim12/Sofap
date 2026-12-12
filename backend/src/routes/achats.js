@@ -32,20 +32,21 @@ function lireFournisseur(b, avant = {}) {
   const delai = b.delai_paiement_jours !== undefined ? Number(b.delai_paiement_jours) : avant.delai_paiement_jours ?? 60;
   if (!Number.isInteger(delai) || delai < 0 || delai > 365) throw bad('Délai de paiement invalide.');
   const v = (k, m) => (b[k] !== undefined ? str(b[k], m) : avant[k] ?? null);
-  return { nom, ice, if_fiscal: v('if_fiscal', 30), rc: v('rc', 30), telephone: v('telephone', 40), adresse: v('adresse', 300), delai_paiement_jours: delai };
+  const rib = b.rib !== undefined ? (str(b.rib, 40)?.replace(/\s/g, '') || null) : avant.rib ?? null;
+  if (rib && !/^\d{24}$/.test(rib)) throw bad('Le RIB compte 24 chiffres.');
+  return { nom, ice, if_fiscal: v('if_fiscal', 30), rc: v('rc', 30), telephone: v('telephone', 40), adresse: v('adresse', 300), delai_paiement_jours: delai,
+    email: v('email', 120), contact: v('contact', 120), ville: v('ville', 80), rib, notes: v('notes', 1000) };
 }
 achatsRouter.post('/fournisseurs', need('fournisseurs', 'ajouter'), wrap(async (req, res) => {
   const f = lireFournisseur(req.body || {});
-  const r = (await q('INSERT INTO fournisseurs (nom, ice, if_fiscal, rc, telephone, adresse, delai_paiement_jours) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id',
-    [f.nom, f.ice, f.if_fiscal, f.rc, f.telephone, f.adresse, f.delai_paiement_jours])).rows[0];
+  const r = (await q(`INSERT INTO fournisseurs (${Object.keys(f).join(', ')}) VALUES (${Object.keys(f).map((_, i) => '$' + (i + 1)).join(',')}) RETURNING id`, Object.values(f))).rows[0];
   res.status(201).json({ id: r.id });
 }));
 achatsRouter.put('/fournisseurs/:id', need('fournisseurs', 'modifier'), wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
   const avant = (await q('SELECT * FROM fournisseurs WHERE id = $1', [req.params.id])).rows[0]; if (!avant) throw notFound();
   const f = lireFournisseur(req.body || {}, avant);
-  await q('UPDATE fournisseurs SET nom=$2, ice=$3, if_fiscal=$4, rc=$5, telephone=$6, adresse=$7, delai_paiement_jours=$8 WHERE id=$1',
-    [avant.id, f.nom, f.ice, f.if_fiscal, f.rc, f.telephone, f.adresse, f.delai_paiement_jours]);
+  await q(`UPDATE fournisseurs SET ${Object.keys(f).map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [avant.id, ...Object.values(f)]);
   res.json({ ok: true });
 }));
 
@@ -229,9 +230,9 @@ achatsRouter.post('/factures/:id/valider', need('factures', 'valider'), wrap(asy
           [art.id, l.quantite, cout, facture.id, `Facture ${fo.nom} n° ${f.numero}`, req.ctx.id, f.date_facture]);
       }
     }
-    const e = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, mode, objet_type, objet_id, auteur_id)
-      VALUES ($1,'fournisseur','payer',$2,$3,$4,$5,$6,'facture',$7,$8) RETURNING id`,
-      [chantierId, `Facture ${fo.nom} n° ${f.numero}`, fo.nom, f.montant_ttc, f.date_paiement, f.mode_paiement, facture.id, req.ctx.id])).rows[0];
+    const e = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, mode, objet_type, objet_id, auteur_id, fournisseur_id)
+      VALUES ($1,'fournisseur','payer',$2,$3,$4,$5,$6,'facture',$7,$8,$9) RETURNING id`,
+      [chantierId, `Facture ${fo.nom} n° ${f.numero}`, fo.nom, f.montant_ttc, f.date_paiement, f.mode_paiement, facture.id, req.ctx.id, fo.id])).rows[0];
     await cl.query(`UPDATE factures SET statut = 'validee', valide_par = $2, valide_le = now(), echeance_id = $3 WHERE id = $1`, [facture.id, req.ctx.id, e.id]);
     const poste = f.poste_id ? (await cl.query('SELECT libelle FROM postes_budget WHERE id = $1', [f.poste_id])).rows[0]?.libelle : null;
     await majResume(cl, facture.message_id, resumeFacture({ ...facture, ...f, statut: 'validee' }, f.destination === 'depot' ? 'Entrée au dépôt' : poste));

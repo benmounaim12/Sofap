@@ -5,7 +5,9 @@
         <button type="button" class="btn rond" aria-label="Fermer" @click="$emit('fermer')"><Icone nom="fermer" /></button></div>
       <div class="formulaire">
         <label class="champ large">Nom du chantier<input v-model="f.nom" required maxlength="120" placeholder="ex. Jnane Azzahrae"></label>
-        <label class="champ">Maître d'ouvrage<input v-model="f.maitre_ouvrage" maxlength="200"></label>
+        <label class="champ">Projet (client)<select v-model="f.projet_id"><option value="">— Sans projet —</option>
+          <option v-for="p in projets" :key="p.id" :value="p.id">{{ p.client_nom }} — {{ p.nom }}</option></select></label>
+        <label v-if="!f.projet_id" class="champ">Maître d'ouvrage<input v-model="f.maitre_ouvrage" maxlength="200"></label>
         <label class="champ">Ville<input v-model="f.ville" maxlength="80"></label>
         <label class="champ large">Adresse<input v-model="f.adresse" maxlength="300"></label>
         <label class="champ">Type de marché<select v-model="f.type_marche"><option value="prive">Privé</option><option value="public">Public</option></select></label>
@@ -42,16 +44,17 @@ import { can, confirmDialog, state, toast } from '../store.js';
 import { STATUTS, REGLES, PAIES } from '../utils.js';
 import Icone from './Icone.vue';
 
-const props = defineProps({ chantier: Object });
+const props = defineProps({ chantier: Object, projetId: String });
 const emit = defineEmits(['fermer', 'ok']);
 const router = useRouter();
 const c = props.chantier;
 const f = reactive({ nom: c.nom || '', maitre_ouvrage: c.maitre_ouvrage || '', ville: c.ville || '', adresse: c.adresse || '', type_marche: c.type_marche || 'prive',
   chef_id: c.chef_id || '', montant_marche_ht: c.montant_marche_ht ?? '', budget_ht: c.budget_ht ?? '', date_debut: c.date_debut || '', date_fin_prevue: c.date_fin_prevue || '',
   statut: c.statut || 'en_cours', avancement: Number(c.avancement ?? 0), regle_pointage: c.regle_pointage || 'journee', periodicite_paie: c.periodicite_paie || 'quinzaine',
-  retenue_garantie_pct: Number(c.retenue_garantie_pct ?? 7) });
+  retenue_garantie_pct: Number(c.retenue_garantie_pct ?? 7), projet_id: c.projet_id || props.projetId || '' });
+const projets = ref([]);
 const utilisateurs = ref([]), erreur = ref(''), envoi = ref(false);
-onMounted(async () => { utilisateurs.value = await api.get('/utilisateurs/options').catch(() => []); });
+onMounted(async () => { utilisateurs.value = await api.get('/utilisateurs/options').catch(() => []); projets.value = await api.get('/projets').catch(() => []); });
 
 async function enregistrer() {
   erreur.value = ''; envoi.value = true;

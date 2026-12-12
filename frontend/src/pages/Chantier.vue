@@ -54,7 +54,8 @@
           <div class="carte">
             <div class="etiquette">Le chantier</div>
             <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px; font-size: 13px">
-              <div class="entre"><span class="discret">Maître d'ouvrage</span><span style="text-align: right">{{ c.maitre_ouvrage || '—' }}</span></div>
+              <div class="entre"><span class="discret">Client</span><span style="text-align: right"><RouterLink v-if="c.client_id && can('clients', 'voir')" :to="'/clients/' + c.client_id">{{ c.client_nom }}</RouterLink><template v-else>{{ c.client_nom || c.maitre_ouvrage || '—' }}</template></span></div>
+              <div v-if="c.projet_nom" class="entre"><span class="discret">Projet</span><span style="text-align: right">{{ c.projet_nom }}</span></div>
               <div class="entre"><span class="discret">Statut</span><span>{{ STATUTS[c.statut] }}</span></div>
               <div v-if="c.date_debut" class="entre"><span class="discret">Début</span><span>{{ jj(c.date_debut) }}</span></div>
               <div v-if="c.date_fin_prevue" class="entre"><span class="discret">Fin prévue</span><span>{{ jj(c.date_fin_prevue) }}</span></div>

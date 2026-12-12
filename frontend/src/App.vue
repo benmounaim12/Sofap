@@ -7,6 +7,9 @@
       <RouterLink to="/" :class="{ 'router-link-active': $route.name === 'mur' || $route.name === 'chantier' }"><Icone nom="chantiers" :taille="22" />Chantiers</RouterLink>
       <RouterLink v-if="can('factures', 'voir')" to="/factures"><Icone nom="factures" :taille="22" />Factures</RouterLink>
       <RouterLink v-if="can('echeances', 'voir')" to="/echeances"><Icone nom="echeances" :taille="22" />Échéances</RouterLink>
+      <RouterLink v-if="can('clients', 'voir')" to="/clients"><Icone nom="clients" :taille="22" />Clients</RouterLink>
+      <RouterLink v-if="can('fournisseurs', 'voir')" to="/fournisseurs"><Icone nom="fournisseurs" :taille="22" />Fournisseurs</RouterLink>
+      <RouterLink v-if="can('banque', 'voir')" to="/banque"><Icone nom="banque" :taille="22" />Banque</RouterLink>
       <RouterLink v-if="can('depot', 'voir')" to="/depot"><Icone nom="depot" :taille="22" />Dépôt</RouterLink>
       <RouterLink v-if="can('utilisateurs', 'voir')" to="/equipe"><Icone nom="equipe" :taille="22" />Équipe</RouterLink>
       <RouterLink v-if="can('parametres', 'voir') || can('journal', 'voir')" to="/parametres"><Icone nom="reglages" :taille="22" />Réglages</RouterLink>
