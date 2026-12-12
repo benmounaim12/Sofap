@@ -41,7 +41,7 @@ services:
 # Réseau partagé avec le Caddy de la gestion : c'est lui qui sert le HTTPS.
 networks:
   web:
-    name: veridis_web
+    name: ${WEB_NETWORK:-veridis_web}   # serveur Jalili : WEB_NETWORK=jalili_web dans .env
     external: true
 volumes:
   donnees:
