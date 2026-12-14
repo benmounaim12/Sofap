@@ -13,7 +13,7 @@ test('connexion, CSRF, profil', async () => {
   const i = await login('ibrahim');
   assert.equal(i.me.role.code, 'directeur');
   assert.equal(i.me.chantiers.length, 2);
-  assert.equal(i.me.salons.length, 9);
+  assert.equal(i.me.salons.length, 10);
   const r = await fetch(base + '/api/chantiers', { method: 'POST', headers: { 'Content-Type': 'application/json', cookie: i.cookie }, body: '{}' });
   assert.equal(r.status, 403);
 });

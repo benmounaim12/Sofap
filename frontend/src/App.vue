@@ -4,14 +4,15 @@
   <div v-else class="coquille">
     <nav class="rail" aria-label="Menu principal">
       <img class="marque" src="/sofap-icone.png" alt="SOFAP">
-      <RouterLink to="/" :class="{ 'router-link-active': $route.name === 'mur' || $route.name === 'chantier' }"><Icone nom="chantiers" :taille="22" />Chantiers</RouterLink>
+      <RouterLink to="/" :class="{ 'router-link-active': ['mur', 'chantier', 'chantier-equipe'].includes($route.name) }"><Icone nom="chantiers" :taille="22" />Chantiers</RouterLink>
       <RouterLink v-if="can('factures', 'voir')" to="/factures"><Icone nom="factures" :taille="22" />Factures</RouterLink>
       <RouterLink v-if="can('echeances', 'voir')" to="/echeances"><Icone nom="echeances" :taille="22" />Échéances</RouterLink>
       <RouterLink v-if="can('clients', 'voir')" to="/clients"><Icone nom="clients" :taille="22" />Clients</RouterLink>
       <RouterLink v-if="can('fournisseurs', 'voir')" to="/fournisseurs"><Icone nom="fournisseurs" :taille="22" />Fournisseurs</RouterLink>
       <RouterLink v-if="can('banque', 'voir')" to="/banque"><Icone nom="banque" :taille="22" />Banque</RouterLink>
       <RouterLink v-if="can('depot', 'voir')" to="/depot"><Icone nom="depot" :taille="22" />Dépôt</RouterLink>
-      <RouterLink v-if="can('utilisateurs', 'voir')" to="/equipe"><Icone nom="equipe" :taille="22" />Équipe</RouterLink>
+      <RouterLink v-if="can('equipes', 'voir') || state.me.equipeRestreinte" to="/equipes"><Icone nom="equipe" :taille="22" />Équipes</RouterLink>
+      <RouterLink v-if="can('utilisateurs', 'voir')" to="/equipe"><Icone nom="utilisateurs" :taille="22" />Utilisateurs</RouterLink>
       <RouterLink v-if="can('parametres', 'voir') || can('journal', 'voir')" to="/parametres"><Icone nom="reglages" :taille="22" />Réglages</RouterLink>
       <a class="bas" href="#" @click.prevent="sortir"><Icone nom="sortie" :taille="22" />Sortir</a>
     </nav>
@@ -22,10 +23,10 @@
         <RouterLink v-if="can('factures', 'ajouter')" to="/factures/nouvelle" class="btn noir bouton-facture"><Icone nom="photo" />Photo d'une facture</RouterLink>
         <RouterLink to="/compte" class="profil" style="text-decoration: none; color: inherit">
           <span class="avatar">{{ state.me.user.initiales }}</span>
-          <span class="nom"><b>{{ state.me.user.nom }}</b><br><span class="discret">{{ state.me.role.libelle }}</span></span>
+          <span class="nom"><b>{{ state.me.user.nom }}</b><br><span class="discret">{{ state.me.role.libelle }}<template v-if="state.me.equipeRestreinte"> · {{ state.me.equipe.nom }}</template></span></span>
         </RouterLink>
       </header>
-      <RouterView :key="$route.name === 'chantier' ? $route.params.id : $route.fullPath" />
+      <RouterView :key="['chantier', 'chantier-equipe'].includes($route.name) ? $route.params.id : $route.fullPath" />
     </div>
     <nav class="onglets-bas" aria-label="Menu">
       <RouterLink to="/terrain"><Icone nom="photo" :taille="22" />Terrain</RouterLink>

@@ -8,6 +8,10 @@
       <label class="champ" style="flex-direction: row; align-items: center; gap: 8px"><span class="sr">Jour</span>
         <input v-model="jour" type="date" :max="aujourdhui()" style="height: 40px"></label>
     </div>
+    <div v-if="d?.equipes?.length > 1" class="bascules" role="group" aria-label="Équipe pointée">
+      <button v-for="e in d.equipes" :key="e.id" type="button" class="bascule" :class="{ actif: equipe === e.id }" @click="equipe = e.id">
+        <span class="point-equipe" :style="{ background: e.couleur }"></span>{{ e.nom }}</button>
+    </div>
     <div v-if="d?.recents?.length" class="ligne" style="flex-wrap: wrap; gap: 6px">
       <button v-for="r in d.recents.slice(0, 8)" :key="r.jour" type="button" class="pastille" :class="{ noire: r.jour === jour, vert: r.paye && r.jour !== jour }" style="border: 0; cursor: pointer" @click="jour = r.jour">
         {{ jjCourt(r.jour) }} · {{ r.presents }}</button>
@@ -15,7 +19,7 @@
     <div v-if="verrou" class="info">{{ verrou }}</div>
     <div v-if="!d" class="discret">Chargement…</div>
     <template v-else>
-      <div v-if="!lignes.length" class="vide" style="padding: 16px">Aucun ouvrier sur ce chantier. Ajoutez l'équipe ci-dessous.</div>
+      <div v-if="!lignes.length" class="vide" style="padding: 16px">Aucun ouvrier de {{ nomEquipe }} sur ce chantier. Ajoutez-les ci-dessous.</div>
       <div v-else class="discret petit">Touchez une personne pour changer : présent, demi-journée, absent.</div>
       <div class="liste-ouvriers">
         <div v-for="l in lignes" :key="l.ouvrier_id" class="ouvrier" :class="l.etat">
@@ -41,7 +45,7 @@
       <div v-if="erreur" class="alerte" role="alert">{{ erreur }}</div>
 
       <details v-if="peutSaisir" class="repli">
-        <summary>Ajouter un ouvrier à ce chantier</summary>
+        <summary>Ajouter un ouvrier {{ d.equipes?.length > 1 ? 'de ' + nomEquipe : 'à ce chantier' }}</summary>
         <form class="formulaire" style="margin-top: 12px" @submit.prevent="ajouterOuvrier">
           <label class="champ">Nom<input v-model="nouvel.nom" required maxlength="120"></label>
           <label class="champ">Métier<input v-model="nouvel.metier" list="metiers" maxlength="60" placeholder="Maçon, ferrailleur…"></label>
@@ -52,7 +56,8 @@
         </form>
       </details>
 
-      <details v-if="voitMontants" class="repli" @toggle="(e) => e.target.open && chargerPaie()">
+      <div v-if="voitMontants && !d.equipe_interne" class="discret petit">Les ouvriers de {{ nomEquipe }} sont suivis en présence ; l'équipe est payée sur ses situations et factures, pas par la paie SOFAP.</div>
+      <details v-if="voitMontants && d.equipe_interne" class="repli" @toggle="(e) => e.target.open && chargerPaie()">
         <summary>Paie de la période</summary>
         <div style="display: flex; flex-direction: column; gap: 12px; margin-top: 12px">
           <div class="ligne" style="flex-wrap: wrap">
@@ -95,12 +100,13 @@ import { api, qs } from '../api.js';
 import { can, toast, confirmDialog } from '../store.js';
 import { dhs, jj, nombre, aujourdhui, REGLES, PAIES } from '../utils.js';
 
-const props = defineProps({ chantierId: String });
+const props = defineProps({ chantierId: String, equipeInitiale: String });
 const emit = defineEmits(['change']);
 const ETATS = { present: 'Présent', demi: 'Demi', absent: 'Absent' };
 const SUIVANT = { present: 'demi', demi: 'absent', absent: 'present' };
 const METIERS = ['Maçon', 'Ferrailleur', 'Coffreur', 'Manœuvre', 'Conducteur d\'engin', 'Électricien', 'Plombier', 'Carreleur', 'Peintre', 'Menuisier', 'Gardien'];
-const jour = ref(aujourdhui()), d = ref(null), lignes = ref([]), envoi = ref(false), erreur = ref('');
+const jour = ref(aujourdhui()), d = ref(null), lignes = ref([]), envoi = ref(false), erreur = ref(''), equipe = ref(props.equipeInitiale || '');
+const nomEquipe = computed(() => d.value?.equipes?.find((e) => e.id === d.value.equipe)?.nom || 'l\'équipe');
 const nouvel = reactive({ nom: '', metier: '', telephone: '', tarif: '' });
 const paie = reactive({ debut: '', fin: '', calc: null, avances: {} });
 const voitMontants = computed(() => can('pointage', 'montants'));
@@ -126,7 +132,8 @@ const netPaie = computed(() => (paie.calc ? paie.calc.lignes.reduce((s, l) => s 
 async function charger() {
   erreur.value = '';
   try {
-    d.value = await api.get(`/chantiers/${props.chantierId}/pointage` + qs({ jour: jour.value }));
+    d.value = await api.get(`/chantiers/${props.chantierId}/pointage` + qs({ jour: jour.value, equipe: equipe.value }));
+    equipe.value = d.value.equipe;
     const existantes = new Map((d.value.pointage?.lignes || []).map((l) => [l.ouvrier_id, l]));
     const regle = d.value.regle;
     const base = d.value.ouvriers.map((o) => {
@@ -149,7 +156,7 @@ function tousPresents() { for (const l of lignes.value) l.etat = 'present'; }
 async function enregistrer() {
   erreur.value = ''; envoi.value = true;
   try {
-    await api.put(`/chantiers/${props.chantierId}/pointage/${jour.value}`, { lignes: lignes.value.map((l) => ({ ouvrier_id: l.ouvrier_id, etat: l.etat, heures: l.heures, montant: l.montant })) });
+    await api.put(`/chantiers/${props.chantierId}/pointage/${jour.value}`, { equipe_id: equipe.value, lignes: lignes.value.map((l) => ({ ouvrier_id: l.ouvrier_id, etat: l.etat, heures: l.heures, montant: l.montant })) });
     toast('Pointage envoyé'); await charger(); emit('change');
   } catch (e) { erreur.value = e.message; } finally { envoi.value = false; }
 }
@@ -158,7 +165,7 @@ async function valider() {
 }
 async function ajouterOuvrier() {
   try {
-    const corps = { nom: nouvel.nom, metier: nouvel.metier, telephone: nouvel.telephone };
+    const corps = { nom: nouvel.nom, metier: nouvel.metier, telephone: nouvel.telephone, equipe_id: equipe.value };
     if (voitMontants.value && nouvel.tarif !== '') corps[d.value.regle === 'heure' ? 'tarif_heure' : 'tarif_jour'] = nouvel.tarif;
     await api.post(`/chantiers/${props.chantierId}/ouvriers`, corps);
     Object.assign(nouvel, { nom: '', metier: '', telephone: '', tarif: '' }); toast('Ouvrier ajouté'); await charger();
@@ -179,6 +186,7 @@ async function cloturer() {
 }
 onMounted(charger);
 watch(jour, charger);
+watch(equipe, (v, avant) => { if (avant && v !== avant) charger(); });
 </script>
 
 <style scoped>

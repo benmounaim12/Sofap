@@ -2,7 +2,8 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import { q, tx } from '../db.js';
 import { wrap, bad, notFound, forbidden, str, isUuid, isDate, money } from '../util.js';
-import { need, can, chantierAccessible, filtreChantiers, salonsVisibles, SALONS, SALON_LIBELLES, initiales, voitChantier } from '../perms.js';
+import { need, can, chantierAccessible, filtreChantiers, salonsVisibles, SALONS, SALON_LIBELLES, initiales, voitChantier,
+  filtreEquipe, salonsLecture, voitSalonsEquipe, voitMessageEquipe, cleLecture } from '../perms.js';
 import { upload, nomFichier, cheminFichier, supprimerFichiers } from '../uploads.js';
 import { journaliser } from '../audit.js';
 
@@ -26,15 +27,27 @@ export async function depensesParChantier(ids) {
   return out;
 }
 
+const CLE_SQL = `CASE WHEN m.salon = 'equipe' THEN 'equipe:' || m.equipe_id ELSE m.salon END`;
 async function nonLus(ctx, chantierIds) {
-  const salons = salonsVisibles(ctx);
+  const salons = salonsLecture(ctx);
   if (!chantierIds.length || !salons.length) return {};
-  const rows = (await q(`SELECT m.chantier_id, m.salon, count(*)::int AS n FROM messages m
-      LEFT JOIN lectures l ON l.utilisateur_id = $1 AND l.chantier_id = m.chantier_id AND l.salon = m.salon
-      WHERE m.chantier_id = ANY($2) AND m.salon = ANY($3) AND m.supprime_le IS NULL AND (m.auteur_id IS DISTINCT FROM $1)
-        AND m.cree_le > COALESCE(l.lu_jusqua, '-infinity') GROUP BY 1, 2`, [ctx.id, chantierIds, salons])).rows;
+  const [fe, pe] = filtreEquipe(ctx, 'm', 4);
+  const rows = (await q(`SELECT m.chantier_id, ${CLE_SQL} AS cle, count(*)::int AS n FROM messages m
+      LEFT JOIN lectures l ON l.utilisateur_id = $1 AND l.chantier_id = m.chantier_id AND l.salon = ${CLE_SQL}
+      WHERE m.chantier_id = ANY($2) AND m.salon = ANY($3) AND ${fe} AND m.supprime_le IS NULL AND (m.auteur_id IS DISTINCT FROM $1)
+        AND m.cree_le > COALESCE(l.lu_jusqua, '-infinity') GROUP BY 1, 2`, [ctx.id, chantierIds, salons, ...pe])).rows;
   const out = {};
-  for (const r of rows) (out[r.chantier_id] ||= {})[r.salon] = r.n;
+  for (const r of rows) (out[r.chantier_id] ||= {})[r.cle] = r.n;
+  return out;
+}
+
+// Équipes présentes sur des chantiers (un compte d'équipe ne voit que la sienne)
+export async function equipesDesChantiers(ctx, ids) {
+  if (!ids.length) return {};
+  const rows = (await q(`SELECT ce.chantier_id, e.id, e.nom, e.couleur, e.interne FROM chantier_equipes ce JOIN equipes e ON e.id = ce.equipe_id
+      WHERE ce.chantier_id = ANY($1) AND ($2::uuid IS NULL OR e.id = $2) ORDER BY e.interne DESC, e.nom`, [ids, ctx.equipeRestreinte])).rows;
+  const out = {};
+  for (const { chantier_id, ...e } of rows) (out[chantier_id] ||= []).push(e);
   return out;
 }
 
@@ -44,14 +57,16 @@ chantiersRouter.get('/chantiers', wrap(async (req, res) => {
   const rows = (await q(`SELECT c.*, u.nom AS chef_nom, pj.nom AS projet_nom, pj.code AS projet_code, cl.id AS client_id, cl.nom AS client_nom,
       (SELECT json_build_object('salon', m.salon, 'texte', left(m.texte, 140), 'quand', m.cree_le, 'auteur', a.nom)
          FROM messages m LEFT JOIN utilisateurs a ON a.id = m.auteur_id WHERE m.chantier_id = c.id AND m.supprime_le IS NULL AND m.salon = ANY($${p.length + 1})
+           AND ${filtreEquipe(req.ctx, 'm', p.length + 2)[0]}
          ORDER BY m.cree_le DESC LIMIT 1) AS dernier
     FROM chantiers c LEFT JOIN utilisateurs u ON u.id = c.chef_id LEFT JOIN projets pj ON pj.id = c.projet_id LEFT JOIN clients cl ON cl.id = pj.client_id WHERE ${w}
-    ORDER BY (c.statut = 'termine'), c.nom`, [...p, salonsVisibles(req.ctx)])).rows;
+    ORDER BY (c.statut = 'termine'), c.nom`, [...p, salonsLecture(req.ctx), ...filtreEquipe(req.ctx, 'm', p.length + 2)[1]])).rows;
   const ids = rows.map((r) => r.id);
   const nl = await nonLus(req.ctx, ids);
   const dep = await depensesParChantier(ids);
   const voitBudget = can(req.ctx, 'budget', 'montants');
   const extra = await statsJour(ids);
+  const eq = await equipesDesChantiers(req.ctx, ids);
   if (can(req.ctx, 'echeances', 'voir') && ids.length)
     for (const r of (await q(`SELECT chantier_id, count(*) FILTER (WHERE date_echeance < current_date)::int AS retard,
         count(*) FILTER (WHERE date_echeance BETWEEN current_date AND current_date + 7)::int AS semaine
@@ -64,6 +79,7 @@ chantiersRouter.get('/chantiers', wrap(async (req, res) => {
     depenses_ht: voitBudget ? dep[c.id] : undefined,
     budget_consomme: c.budget_ht > 0 ? Math.round((dep[c.id] / c.budget_ht) * 1000) / 10 : null,
     non_lus: nl[c.id] || {},
+    equipes: eq[c.id] || [],
     ...extra[c.id],
   })));
 }));
@@ -127,6 +143,7 @@ chantiersRouter.post('/chantiers', need('chantiers', 'ajouter'), wrap(async (req
     const r = (await cl.query(`INSERT INTO chantiers (code, ${COLS.join(', ')}) VALUES ($1, ${COLS.map((_, i) => '$' + (i + 2)).join(', ')}) RETURNING id`,
       ['CH-' + String(n).padStart(2, '0'), ...COLS.map((k) => c[k])])).rows[0];
     if (c.chef_id) await cl.query('INSERT INTO chantier_acces (chantier_id, utilisateur_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [r.id, c.chef_id]);
+    await cl.query('INSERT INTO chantier_equipes (chantier_id, equipe_id) SELECT $1, id FROM equipes WHERE interne ON CONFLICT DO NOTHING', [r.id]);
     return r.id;
   });
   await journaliser(req.ctx, { action: 'creation', entite: 'chantier', entiteId: id, libelle: `Création du chantier ${c.nom}` });
@@ -146,6 +163,8 @@ chantiersRouter.get('/chantiers/:id', wrap(async (req, res) => {
   if (!voitBudget) { delete c.montant_marche_ht; delete c.budget_ht; }
   res.json({ ...c, depenses_ht: voitBudget ? dep : undefined, budget_consomme: c.budget_ht > 0 ? Math.round((dep / c.budget_ht) * 1000) / 10 : null,
     equipe, non_lus: (await nonLus(req.ctx, [c.id]))[c.id] || {},
+    equipes: voitSalonsEquipe(req.ctx) ? (await equipesDesChantiers(req.ctx, [c.id]))[c.id] || [] : [],
+    mon_equipe: req.ctx.equipe,
     salons: salonsVisibles(req.ctx).map((s) => ({ code: s, libelle: SALON_LIBELLES[s], ajouter: can(req.ctx, s, 'ajouter') })) });
 }));
 
@@ -171,24 +190,33 @@ chantiersRouter.delete('/chantiers/:id', need('chantiers', 'supprimer'), wrap(as
 const auteurVue = (r) => ({ id: r.auteur_id, nom: r.auteur_nom, initiales: initiales(r.auteur_nom), role: r.auteur_role });
 
 export async function lireMessages(ctx, where, params, limite = 40) {
-  const rows = (await q(`SELECT m.*, a.nom AS auteur_nom, ro.libelle AS auteur_role,
+  const rows = (await q(`SELECT m.*, a.nom AS auteur_nom, ro.libelle AS auteur_role, eq.nom AS equipe_nom, eq.couleur AS equipe_couleur,
       COALESCE((SELECT json_agg(json_build_object('id', pj.id, 'nom', pj.nom, 'type_mime', pj.type_mime, 'taille', pj.taille) ORDER BY pj.cree_le)
                 FROM pieces_jointes pj WHERE pj.message_id = m.id), '[]') AS fichiers
-    FROM messages m LEFT JOIN utilisateurs a ON a.id = m.auteur_id LEFT JOIN roles ro ON ro.id = a.role_id
+    FROM messages m LEFT JOIN utilisateurs a ON a.id = m.auteur_id LEFT JOIN roles ro ON ro.id = a.role_id LEFT JOIN equipes eq ON eq.id = m.equipe_id
     WHERE ${where} ORDER BY m.cree_le DESC LIMIT ${Number(limite)}`, params)).rows;
   return rows.map((m) => ({
-    id: m.id, chantier_id: m.chantier_id, salon: m.salon, salon_libelle: SALON_LIBELLES[m.salon], texte: m.supprime_le ? null : m.texte,
+    id: m.id, chantier_id: m.chantier_id, salon: m.salon, salon_libelle: m.salon === 'equipe' ? m.equipe_nom : SALON_LIBELLES[m.salon], texte: m.supprime_le ? null : m.texte,
+    equipe: m.equipe_id ? { id: m.equipe_id, nom: m.equipe_nom, couleur: m.equipe_couleur } : null,
     supprime: !!m.supprime_le, objet_type: m.objet_type, objet_id: m.objet_id, resume: m.supprime_le ? null : masquerMontants(ctx, m.salon, m.resume),
     cree_le: m.cree_le, auteur: auteurVue(m), fichiers: m.supprime_le ? [] : m.fichiers,
-    peut_supprimer: !m.supprime_le && !m.objet_type && (can(ctx, m.salon, 'supprimer') || (m.auteur_id === ctx.id && Date.now() - new Date(m.cree_le) < 15 * 60_000)),
+    peut_supprimer: !m.supprime_le && !m.objet_type && (can(ctx, m.salon === 'equipe' ? 'equipes' : m.salon, m.salon === 'equipe' ? 'modifier' : 'supprimer')
+      || (m.auteur_id === ctx.id && Date.now() - new Date(m.cree_le) < 15 * 60_000)),
   }));
 }
 
 chantiersRouter.get('/chantiers/:id/fil', wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
-  let salons = salonsVisibles(req.ctx);
-  if (req.query.salon) { if (!salons.includes(req.query.salon)) throw notFound('Salon introuvable.'); salons = [req.query.salon]; }
+  let salons = salonsLecture(req.ctx);
+  if (req.query.salon) { if (!salons.includes(req.query.salon) || req.query.salon === 'equipe') throw notFound('Salon introuvable.'); salons = [req.query.salon]; }
   const params = [c.id, salons]; let where = 'm.chantier_id = $1 AND m.salon = ANY($2)';
+  if (req.query.equipe) {
+    // Vue d'une équipe : son salon et tout ce qui la concerne (pointage, gasoil, suivi de ses tâches…)
+    if (!isUuid(req.query.equipe) || !voitSalonsEquipe(req.ctx) || !voitMessageEquipe(req.ctx, 'equipe', req.query.equipe)) throw notFound('Équipe introuvable.');
+    params.push(req.query.equipe); where += ` AND m.equipe_id = $${params.length}`;
+  } else {
+    const [fe, pe] = filtreEquipe(req.ctx, 'm', params.length + 1); params.push(...pe); where += ` AND ${fe}`;
+  }
   if (req.query.avant) { const d = new Date(String(req.query.avant)); if (isNaN(d)) throw bad('Date invalide.'); params.push(d.toISOString()); where += ` AND m.cree_le < $${params.length}`; }
   if (req.query.medias === '1') where += ' AND EXISTS (SELECT 1 FROM pieces_jointes pj WHERE pj.message_id = m.id)';
   res.json(await lireMessages(req.ctx, where, params, Math.min(Number(req.query.limite) || 40, 200)));
@@ -204,17 +232,25 @@ chantiersRouter.post('/chantiers/:id/messages', (req, res, next) => upload.array
   try {
     const c = await chantierAccessible(req.ctx, req.params.id);
     const salon = String(req.body?.salon || '');
-    if (!SALONS.includes(salon)) throw bad('Choisissez un salon.');
-    if (!can(req.ctx, salon, 'ajouter')) throw forbidden(`Vous ne pouvez pas écrire dans le salon ${SALON_LIBELLES[salon]}.`);
+    let equipeId = req.ctx.equipeRestreinte || null;
+    if (salon === 'equipe') {
+      const demandee = req.ctx.equipeRestreinte || req.body?.equipe_id;
+      if (!isUuid(demandee) || !voitSalonsEquipe(req.ctx)) throw bad('Choisissez une équipe.');
+      if (!(await q('SELECT 1 FROM chantier_equipes WHERE chantier_id = $1 AND equipe_id = $2', [c.id, demandee])).rowCount) throw bad('Cette équipe ne travaille pas sur ce chantier.');
+      equipeId = demandee;
+    } else {
+      if (!SALONS.includes(salon)) throw bad('Choisissez un salon.');
+      if (!can(req.ctx, salon, 'ajouter')) throw forbidden(`Vous ne pouvez pas écrire dans le salon ${SALON_LIBELLES[salon]}.`);
+    }
     const texte = str(req.body?.texte, 4000);
     if (!texte && !files.length) throw bad('Écrivez un message ou joignez un fichier.');
     const id = await tx(async (cl) => {
-      const m = (await cl.query('INSERT INTO messages (chantier_id, salon, auteur_id, texte) VALUES ($1,$2,$3,$4) RETURNING id', [c.id, salon, req.ctx.id, texte])).rows[0];
+      const m = (await cl.query('INSERT INTO messages (chantier_id, salon, auteur_id, texte, equipe_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [c.id, salon, req.ctx.id, texte, equipeId])).rows[0];
       for (const f of files)
         await cl.query('INSERT INTO pieces_jointes (message_id, chantier_id, nom, type_mime, taille, fichier) VALUES ($1,$2,$3,$4,$5,$6)',
           [m.id, c.id, nomFichier(f), f.mimetype, f.size, f.filename]);
       await cl.query(`INSERT INTO lectures (utilisateur_id, chantier_id, salon, lu_jusqua) VALUES ($1,$2,$3, now())
-        ON CONFLICT (utilisateur_id, chantier_id, salon) DO UPDATE SET lu_jusqua = now()`, [req.ctx.id, c.id, salon]);
+        ON CONFLICT (utilisateur_id, chantier_id, salon) DO UPDATE SET lu_jusqua = now()`, [req.ctx.id, c.id, cleLecture(salon, equipeId)]);
       return m.id;
     });
     res.status(201).json((await lireMessages(req.ctx, 'm.id = $1', [id], 1))[0]);
@@ -224,23 +260,33 @@ chantiersRouter.post('/chantiers/:id/messages', (req, res, next) => upload.array
 chantiersRouter.delete('/messages/:id', wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
   const m = (await q('SELECT * FROM messages WHERE id = $1 AND supprime_le IS NULL', [req.params.id])).rows[0];
-  if (!m || !voitChantier(req.ctx, m.chantier_id) || !can(req.ctx, m.salon, 'voir')) throw notFound();
+  if (!m || !voitChantier(req.ctx, m.chantier_id) || !voitMessageEquipe(req.ctx, m.salon, m.equipe_id)
+    || (m.salon === 'equipe' ? !voitSalonsEquipe(req.ctx) : !can(req.ctx, m.salon, 'voir'))) throw notFound();
   if (m.objet_type) throw bad('Ce message vient d\'un enregistrement (pointage, facture…) : annulez l\'enregistrement lui-même.');
   const auteurRecent = m.auteur_id === req.ctx.id && Date.now() - new Date(m.cree_le) < 15 * 60_000;
-  if (!auteurRecent && !can(req.ctx, m.salon, 'supprimer')) throw forbidden('Vous ne pouvez plus supprimer ce message.');
+  if (!auteurRecent && !(m.salon === 'equipe' ? can(req.ctx, 'equipes', 'modifier') : can(req.ctx, m.salon, 'supprimer'))) throw forbidden('Vous ne pouvez plus supprimer ce message.');
   const pj = (await q('SELECT fichier FROM pieces_jointes WHERE message_id = $1', [m.id])).rows;
   await tx(async (cl) => {
     await cl.query('UPDATE messages SET supprime_le = now() WHERE id = $1', [m.id]);
     await cl.query('DELETE FROM pieces_jointes WHERE message_id = $1', [m.id]);
   });
   supprimerFichiers(pj);
-  await journaliser(req.ctx, { action: 'suppression', entite: 'message', entiteId: m.id, libelle: `Message supprimé (salon ${SALON_LIBELLES[m.salon]})` });
+  await journaliser(req.ctx, { action: 'suppression', entite: 'message', entiteId: m.id, libelle: `Message supprimé (salon ${SALON_LIBELLES[m.salon] || m.salon})` });
   res.json({ ok: true });
 }));
 
 chantiersRouter.post('/chantiers/:id/lu', wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
-  const salons = req.body?.salon ? [String(req.body.salon)].filter((s) => salonsVisibles(req.ctx).includes(s)) : salonsVisibles(req.ctx);
+  const demande = req.body?.salon ? String(req.body.salon) : null;
+  let salons;
+  if (demande?.startsWith('equipe:')) {
+    const eid = demande.slice(7);
+    salons = isUuid(eid) && voitSalonsEquipe(req.ctx) && voitMessageEquipe(req.ctx, 'equipe', eid) ? [demande] : [];
+  } else if (demande) salons = [demande].filter((s) => salonsVisibles(req.ctx).includes(s));
+  else {
+    const eqs = voitSalonsEquipe(req.ctx) ? ((await equipesDesChantiers(req.ctx, [c.id]))[c.id] || []).map((e) => `equipe:${e.id}`) : [];
+    salons = [...salonsVisibles(req.ctx), ...eqs];
+  }
   for (const s of salons)
     await q(`INSERT INTO lectures (utilisateur_id, chantier_id, salon, lu_jusqua) VALUES ($1,$2,$3, now())
       ON CONFLICT (utilisateur_id, chantier_id, salon) DO UPDATE SET lu_jusqua = now()`, [req.ctx.id, c.id, s]);
@@ -250,8 +296,9 @@ chantiersRouter.post('/chantiers/:id/lu', wrap(async (req, res) => {
 // Fichier joint : seulement pour qui voit le chantier et le salon (lecture partielle prise en charge pour les vidéos)
 chantiersRouter.get('/fichiers/:id', wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
-  const f = (await q(`SELECT pj.*, m.salon FROM pieces_jointes pj LEFT JOIN messages m ON m.id = pj.message_id WHERE pj.id = $1`, [req.params.id])).rows[0];
-  if (!f || !voitChantier(req.ctx, f.chantier_id) || (f.salon && !can(req.ctx, f.salon, 'voir'))) throw notFound('Fichier introuvable.');
+  const f = (await q(`SELECT pj.*, m.salon, m.equipe_id FROM pieces_jointes pj LEFT JOIN messages m ON m.id = pj.message_id WHERE pj.id = $1`, [req.params.id])).rows[0];
+  if (!f || !voitChantier(req.ctx, f.chantier_id) || (f.salon && (!voitMessageEquipe(req.ctx, f.salon, f.equipe_id)
+    || (f.salon === 'equipe' ? !voitSalonsEquipe(req.ctx) : !can(req.ctx, f.salon, 'voir'))))) throw notFound('Fichier introuvable.');
   const p = cheminFichier(f.fichier);
   if (!fs.existsSync(p)) throw notFound('Fichier introuvable.');
   const inline = /^(image|video)\/|application\/pdf/.test(f.type_mime) && req.query.telecharger !== '1';

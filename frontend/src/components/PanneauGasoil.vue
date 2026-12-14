@@ -2,6 +2,7 @@
   <section class="carte" style="display: flex; flex-direction: column; gap: 14px" aria-label="Bons de gasoil">
     <div class="entre"><h2>Bons de gasoil</h2><button v-if="can('gasoil', 'ajouter') && !ouvert" class="btn or" @click="ouvert = true"><Icone nom="plus" />Nouveau bon</button></div>
     <form v-if="ouvert" class="formulaire" @submit.prevent="envoyer">
+      <label v-if="d?.equipes?.length > 1" class="champ">Équipe<select v-model="f.equipe_id" required><option v-for="e in d.equipes" :key="e.id" :value="e.id">{{ e.nom }}</option></select></label>
       <label class="champ">Engin ou véhicule<input v-model="f.engin" list="engins" required maxlength="80" placeholder="Pelle, chargeuse, camion…"></label>
       <datalist id="engins"><option v-for="e in d?.engins || []" :key="e" :value="e" /></datalist>
       <label class="champ">Date<input v-model="f.jour" type="date" :max="aujourdhui()" required></label>
@@ -23,9 +24,9 @@
     </div>
     <details v-if="d?.bons?.length" class="repli"><summary>Tous les bons ({{ d.bons.length }})</summary>
       <div class="defile" style="margin-top: 10px; border-radius: 12px"><table class="tableau" style="min-width: 560px">
-        <thead><tr><th>Date</th><th>Engin</th><th class="d">Litres</th><th v-if="can('gasoil', 'montants')" class="d">Montant</th><th>Compteur</th><th>Par</th><th></th></tr></thead>
+        <thead><tr><th>Date</th><th v-if="d.equipes?.length > 1">Équipe</th><th>Engin</th><th class="d">Litres</th><th v-if="can('gasoil', 'montants')" class="d">Montant</th><th>Compteur</th><th>Par</th><th></th></tr></thead>
         <tbody><tr v-for="b in d.bons" :key="b.id" :style="b.annule_le ? 'opacity: .5; text-decoration: line-through' : ''">
-          <td>{{ jj(b.jour) }}</td><td>{{ b.engin }}</td><td class="d nb">{{ nombre(b.litres, 0) }}</td><td v-if="can('gasoil', 'montants')" class="d nb">{{ nombre(b.montant) }}</td>
+          <td>{{ jj(b.jour) }}</td><td v-if="d.equipes?.length > 1"><span class="point-equipe" :style="{ background: b.equipe_couleur }"></span>{{ b.equipe_nom }}</td><td>{{ b.engin }}</td><td class="d nb">{{ nombre(b.litres, 0) }}</td><td v-if="can('gasoil', 'montants')" class="d nb">{{ nombre(b.montant) }}</td>
           <td>{{ b.compteur || '' }}</td><td class="discret">{{ b.auteur_nom }}</td>
           <td class="d"><button v-if="!b.annule_le && can('gasoil', 'supprimer')" class="btn lien petit" @click="annuler(b)">Annuler</button></td></tr></tbody>
       </table></div>
@@ -42,8 +43,11 @@ import Icone from './Icone.vue';
 const props = defineProps({ chantierId: String, ouvrir: Boolean });
 const emit = defineEmits(['change']);
 const d = ref(null), ouvert = ref(props.ouvrir), envoi = ref(false), erreur = ref(''), photo = ref(null);
-const f = reactive({ engin: '', jour: aujourdhui(), litres: '', montant: '', compteur: '', station: '' });
-async function charger() { d.value = await api.get(`/chantiers/${props.chantierId}/gasoil`).catch(() => null); }
+const f = reactive({ engin: '', jour: aujourdhui(), litres: '', montant: '', compteur: '', station: '', equipe_id: '' });
+async function charger() {
+  d.value = await api.get(`/chantiers/${props.chantierId}/gasoil`).catch(() => null);
+  if (d.value && !f.equipe_id) f.equipe_id = d.value.equipes?.[0]?.id || '';
+}
 async function envoyer() {
   erreur.value = ''; envoi.value = true;
   const fd = new FormData();
@@ -51,7 +55,7 @@ async function envoyer() {
   if (photo.value) { const p = await compresser(photo.value); fd.append('fichiers', p, p.name); }
   try {
     await api.envoyer(`/chantiers/${props.chantierId}/gasoil`, fd);
-    Object.assign(f, { engin: '', litres: '', montant: '', compteur: '', station: '', jour: aujourdhui() }); photo.value = null; ouvert.value = false;
+    Object.assign(f, { engin: '', litres: '', montant: '', compteur: '', station: '', jour: aujourdhui(), equipe_id: f.equipe_id }); photo.value = null; ouvert.value = false;
     toast('Bon de gasoil enregistré'); await charger(); emit('change');
   } catch (e) { erreur.value = e.message; } finally { envoi.value = false; }
 }

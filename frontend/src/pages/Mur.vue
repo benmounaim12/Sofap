@@ -42,6 +42,10 @@
             <span v-else-if="can('pointage', 'voir') && c.statut === 'en_cours'" class="pastille rouge">Pointage <b>non fait</b></span>
             <span v-for="s in salonsAvecNonLus(c)" :key="s.code" class="pastille or">{{ s.libelle }} <b>{{ c.non_lus[s.code] }}</b></span>
           </div>
+          <div v-if="c.equipes?.length > 1" class="ligne" style="flex-wrap: wrap; gap: 6px">
+            <span v-for="e in c.equipes" :key="e.id" class="pastille-equipe" style="padding: 2px 8px"><span class="point-equipe" :style="{ background: e.couleur, margin: 0 }"></span>{{ e.nom }}
+              <b v-if="c.non_lus['equipe:' + e.id]" style="color: var(--or-texte)">{{ c.non_lus['equipe:' + e.id] }}</b></span>
+          </div>
           <div class="pied">
             <span>Chef de chantier : <b style="color: var(--encre)">{{ c.chef_nom || '—' }}</b></span>
             <span v-if="c.dernier">{{ c.dernier.auteur }} · {{ depuis(c.dernier.quand) }}</span>

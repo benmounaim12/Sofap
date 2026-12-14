@@ -1,18 +1,19 @@
 <template>
   <div class="page">
     <div class="titre-page">
-      <div><h1>Équipe, rôles et accès</h1><div class="discret petit" style="margin-top: 4px">Chacun ne voit que les chantiers qui lui sont ouverts, et dans chaque chantier, que les salons de son rôle.</div></div>
+      <div><h1>Utilisateurs, rôles et accès</h1><div class="discret petit" style="margin-top: 4px">Chacun ne voit que les chantiers qui lui sont ouverts, et dans chaque chantier, que les salons de son rôle.</div></div>
       <button v-if="can('utilisateurs', 'ajouter')" class="btn noir" @click="ouvrirUtilisateur()"><Icone nom="plus" />Ajouter un utilisateur</button>
     </div>
     <div v-if="erreur" class="alerte">{{ erreur }}</div>
 
     <div class="defile" style="margin-bottom: 26px">
       <table class="tableau" style="min-width: 820px">
-        <thead><tr><th>Utilisateur</th><th>Rôle</th><th>Chantiers ouverts</th><th class="d">Dernière connexion</th><th></th></tr></thead>
+        <thead><tr><th>Utilisateur</th><th>Rôle et équipe</th><th>Chantiers ouverts</th><th class="d">Dernière connexion</th><th></th></tr></thead>
         <tbody>
           <tr v-for="u in utilisateurs" :key="u.id" :style="{ opacity: u.actif ? 1 : 0.55 }">
             <td><div class="ligne"><span class="avatar p">{{ u.initiales }}</span><span><b>{{ u.nom }}</b><br><span class="discret petit">{{ u.email }}</span></span></div></td>
-            <td><span class="pastille" :class="u.tous_chantiers ? 'noire' : 'or'" style="font-weight: 600">{{ u.role_libelle }}</span><span v-if="!u.actif" class="pastille rouge" style="margin-left: 6px">Désactivé</span></td>
+            <td><span class="pastille" :class="u.tous_chantiers ? 'noire' : 'or'" style="font-weight: 600">{{ u.role_libelle }}</span><span v-if="!u.actif" class="pastille rouge" style="margin-left: 6px">Désactivé</span>
+              <div v-if="u.equipe_id && !u.equipe_interne" class="petit" style="margin-top: 6px"><span class="pastille-equipe"><span class="point-equipe" :style="{ background: u.equipe_couleur }"></span>{{ u.equipe_nom }}</span></div></td>
             <td>
               <span v-if="u.tous_chantiers" class="discret">Tous les chantiers</span>
               <div v-else class="ligne" style="flex-wrap: wrap; gap: 6px">
@@ -84,8 +85,11 @@
           <label class="champ">Email (identifiant)<input v-model="fiche.email" type="email" required></label>
           <label class="champ">Téléphone<input v-model="fiche.telephone" type="tel"></label>
           <label class="champ">Rôle<select v-model="fiche.role_id" required><option v-for="r in roles?.roles || []" :key="r.id" :value="r.id">{{ r.libelle }}</option></select></label>
+          <label v-if="equipes.length" class="champ">Équipe<select v-model="fiche.equipe_id"><option value="">Personnel SOFAP</option>
+            <option v-for="e in equipes.filter((x) => !x.interne)" :key="e.id" :value="e.id">{{ e.nom }} (prestataire)</option></select></label>
+          <div v-if="fiche.equipe_id" class="large info">Ce compte ne verra que son équipe sur les chantiers ouverts : son salon, ses tâches, ses ouvriers et son gasoil. Rôle conseillé : Chef d'équipe.</div>
           <label class="champ">{{ fiche.id ? 'Nouveau mot de passe (facultatif)' : 'Mot de passe provisoire' }}<input v-model="fiche.mot_de_passe" type="text" :required="!fiche.id" minlength="8" autocomplete="new-password"></label>
-          <div v-if="!roleTous(fiche.role_id)" class="large">
+          <div v-if="!roleTous(fiche.role_id) || fiche.equipe_id" class="large">
             <div class="champ" style="margin-bottom: 6px">Chantiers ouverts</div>
             <label v-for="ch in chantiersOptions" :key="ch.id" class="coche"><input v-model="fiche.chantiers" type="checkbox" :value="ch.id">{{ ch.nom }}</label>
           </div>
@@ -107,7 +111,7 @@ import { depuis } from '../utils.js';
 import Icone from '../components/Icone.vue';
 
 const utilisateurs = ref([]), roles = ref(null), erreur = ref(''), roleId = ref(null), role = ref(null), erreurRole = ref(''), envoiRole = ref(false);
-const fiche = ref(null), erreurFiche = ref(''), envoi = ref(false);
+const fiche = ref(null), erreurFiche = ref(''), envoi = ref(false), equipes = ref([]);
 const chantiersOptions = computed(() => state.me.chantiers);
 const actionsSalon = ['voir', 'ajouter', 'valider', 'montants', 'supprimer'];
 const modulesAdmin = computed(() => (roles.value ? roles.value.modules.filter((m) => !roles.value.salons.includes(m)) : []));
@@ -118,7 +122,7 @@ const aDroit = (m, a) => !!role.value?.perms[m]?.includes(a);
 
 async function charger() {
   try {
-    [utilisateurs.value, roles.value] = await Promise.all([api.get('/utilisateurs'), api.get('/roles')]);
+    [utilisateurs.value, roles.value, equipes.value] = await Promise.all([api.get('/utilisateurs'), api.get('/roles'), can('equipes', 'voir') ? api.get('/equipes') : []]);
     const r = roles.value.roles.find((x) => x.id === roleId.value) || roles.value.roles.find((x) => x.code === 'chef_chantier') || roles.value.roles[0];
     if (r && (!role.value || role.value.id)) choisirRole(r);
   } catch (e) { erreur.value = e.message; }
@@ -151,14 +155,16 @@ async function basculerChantier(u, id) {
 function ouvrirUtilisateur(u) {
   erreurFiche.value = '';
   const chef = roles.value?.roles.find((r) => r.code === 'chef_chantier');
-  fiche.value = u ? { id: u.id, nom: u.nom, email: u.email, telephone: u.telephone || '', role_id: u.role_id, mot_de_passe: '', chantiers: u.chantiers.map((c) => c.id), actif: u.actif }
-    : { nom: '', email: '', telephone: '', role_id: chef?.id || '', mot_de_passe: '', chantiers: [], actif: true };
+  fiche.value = u ? { id: u.id, nom: u.nom, email: u.email, telephone: u.telephone || '', role_id: u.role_id, mot_de_passe: '', chantiers: u.chantiers.map((c) => c.id), actif: u.actif,
+    equipe_id: u.equipe_interne ? '' : (u.equipe_id || '') }
+    : { nom: '', email: '', telephone: '', role_id: chef?.id || '', mot_de_passe: '', chantiers: [], actif: true, equipe_id: '' };
 }
 async function enregistrerUtilisateur() {
   erreurFiche.value = ''; envoi.value = true;
   const f = { ...fiche.value };
   if (!f.mot_de_passe) delete f.mot_de_passe;
-  if (roleTous(f.role_id)) f.chantiers = [];
+  if (roleTous(f.role_id) && !f.equipe_id) f.chantiers = [];
+  if (!equipes.value.length) delete f.equipe_id;
   try {
     if (f.id) await api.put(`/utilisateurs/${f.id}`, f); else await api.post('/utilisateurs', f);
     fiche.value = null; toast('Utilisateur enregistré'); await charger();

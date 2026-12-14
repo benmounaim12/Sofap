@@ -15,6 +15,8 @@ import { decomptesRouter } from './routes/decomptes.js';
 import { tiersRouter } from './routes/tiers.js';
 import { banqueRouter } from './routes/banque.js';
 import { groupeRouter } from './routes/groupe.js';
+import { equipesRouter } from './routes/equipes.js';
+import { pvRouter } from './routes/pv.js';
 import { ssoRouter } from './sso.js';
 
 export function createApp() {
@@ -37,7 +39,7 @@ export function createApp() {
   app.use('/api/auth', authRouter);
   app.use('/api', groupeRouter, ssoRouter);   // portail du groupe : jeton GROUPE_TOKEN, avant l'authentification par session
   app.use('/api', requireAuth);
-  app.use('/api', adminRouter, chantiersRouter, terrainRouter, achatsRouter, decomptesRouter, tiersRouter, banqueRouter);
+  app.use('/api', adminRouter, chantiersRouter, terrainRouter, achatsRouter, decomptesRouter, tiersRouter, banqueRouter, equipesRouter, pvRouter);
   app.use('/api', (_req, _res, next) => next(new HttpError(404, 'Route inconnue.')));
 
   const pub = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');

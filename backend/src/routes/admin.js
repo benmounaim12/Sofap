@@ -7,7 +7,7 @@ import { journaliser } from '../audit.js';
 
 export const adminRouter = Router();
 
-const MODULE_LIBELLES = { ...SALON_LIBELLES, chantiers: 'Chantiers', depot: 'Dépôt central', fournisseurs: 'Fournisseurs', clients: 'Clients et projets', banque: 'Banque et caisse',
+const MODULE_LIBELLES = { ...SALON_LIBELLES, chantiers: 'Chantiers', equipes: 'Équipes (prestataires)', depot: 'Dépôt central', fournisseurs: 'Fournisseurs', clients: 'Clients et projets', banque: 'Banque et caisse',
   utilisateurs: 'Utilisateurs', roles: 'Rôles et droits', journal: 'Journal d\'activité', parametres: 'Paramètres de la société' };
 const ACTION_LIBELLES = { voir: 'Voir', tous: 'Tous les chantiers', ajouter: 'Ajouter', modifier: 'Modifier', valider: 'Valider',
   montants: 'Voir les montants', supprimer: 'Supprimer' };
@@ -100,9 +100,10 @@ adminRouter.delete('/roles/:id', need('roles', 'supprimer'), wrap(async (req, re
 // ---------------- Utilisateurs ----------------
 adminRouter.get('/utilisateurs', need('utilisateurs', 'voir'), wrap(async (_req, res) => {
   const rows = (await q(`SELECT u.id, u.nom, u.email, u.telephone, u.actif, u.derniere_connexion, u.role_id, r.libelle AS role_libelle, r.verrouille,
+      u.equipe_id, e.nom AS equipe_nom, e.couleur AS equipe_couleur, e.interne AS equipe_interne,
       EXISTS (SELECT 1 FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id WHERE rp.role_id = r.id AND p.module = 'chantiers' AND p.action = 'tous') AS tous_chantiers,
       COALESCE((SELECT json_agg(json_build_object('id', c.id, 'nom', c.nom) ORDER BY c.nom) FROM chantier_acces a JOIN chantiers c ON c.id = a.chantier_id WHERE a.utilisateur_id = u.id), '[]') AS chantiers
-    FROM utilisateurs u JOIN roles r ON r.id = u.role_id ORDER BY u.actif DESC, r.verrouille DESC, tous_chantiers DESC, u.nom`)).rows;
+    FROM utilisateurs u JOIN roles r ON r.id = u.role_id LEFT JOIN equipes e ON e.id = u.equipe_id ORDER BY u.actif DESC, r.verrouille DESC, tous_chantiers DESC, u.nom`)).rows;
   for (const u of rows) u.initiales = initiales(u.nom);
   res.json(rows);
 }));
@@ -113,6 +114,13 @@ async function verifierRole(ctx, roleId) {
   if (!r) throw bad('Rôle introuvable.');
   if (!permsSubset(await rolePerms(r.id), ctx.perms)) throw forbidden('Vous ne pouvez pas attribuer un rôle qui a plus de droits que vous.');
   return r;
+}
+// Équipe d'un compte : vide = personnel SOFAP ; une équipe prestataire limite le compte à son équipe
+async function lireEquipeCompte(v, avant = null) {
+  if (v === undefined) return avant;
+  if (v === '' || v == null) return null;
+  if (!isUuid(v) || !(await q('SELECT 1 FROM equipes WHERE id = $1', [v])).rowCount) throw bad('Équipe introuvable.');
+  return v;
 }
 async function majChantiers(c, userId, ids) {
   if (!Array.isArray(ids)) return;
@@ -128,10 +136,11 @@ adminRouter.post('/utilisateurs', need('utilisateurs', 'ajouter'), wrap(async (r
   if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('Email invalide.');
   const err = checkPassword(b.mot_de_passe); if (err) throw bad(err);
   const role = await verifierRole(req.ctx, b.role_id);
+  const equipe = await lireEquipeCompte(b.equipe_id);
   if ((await q('SELECT 1 FROM utilisateurs WHERE lower(email) = $1', [email])).rowCount) throw bad('Un utilisateur a déjà cet email.');
   const id = await tx(async (c) => {
-    const u = (await c.query('INSERT INTO utilisateurs (nom, email, telephone, mot_de_passe, role_id) VALUES ($1,$2,$3,$4,$5) RETURNING id',
-      [nom, email, str(b.telephone, 40), await hash(b.mot_de_passe), role.id])).rows[0];
+    const u = (await c.query('INSERT INTO utilisateurs (nom, email, telephone, mot_de_passe, role_id, equipe_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
+      [nom, email, str(b.telephone, 40), await hash(b.mot_de_passe), role.id, equipe])).rows[0];
     await majChantiers(c, u.id, b.chantiers || []);
     return u.id;
   });
@@ -156,9 +165,15 @@ adminRouter.put('/utilisateurs/:id', need('utilisateurs', 'modifier'), wrap(asyn
     if (!restants) throw bad('Il doit rester au moins un directeur actif.');
   }
   if (b.mot_de_passe) { const err = checkPassword(b.mot_de_passe); if (err) throw bad(err); }
+  const equipe = await lireEquipeCompte(b.equipe_id, u.equipe_id);
+  if (u.id === req.ctx.id && equipe !== u.equipe_id) throw forbidden('Vous ne pouvez pas changer votre propre équipe.');
+  if (equipe && u.verrouille) {
+    const ext = (await q('SELECT NOT interne AS ext FROM equipes WHERE id = $1', [equipe])).rows[0].ext;
+    if (ext) throw bad('Un directeur ne peut pas être rattaché à une équipe prestataire.');
+  }
   await tx(async (c) => {
-    await c.query('UPDATE utilisateurs SET nom = $2, email = $3, telephone = $4, role_id = $5, actif = $6 WHERE id = $1',
-      [u.id, nom, email, b.telephone === undefined ? u.telephone : str(b.telephone, 40), roleId, actif]);
+    await c.query('UPDATE utilisateurs SET nom = $2, email = $3, telephone = $4, role_id = $5, actif = $6, equipe_id = $7 WHERE id = $1',
+      [u.id, nom, email, b.telephone === undefined ? u.telephone : str(b.telephone, 40), roleId, actif, equipe]);
     if (b.mot_de_passe) await c.query('UPDATE utilisateurs SET mot_de_passe = $2 WHERE id = $1', [u.id, await hash(b.mot_de_passe)]);
     await majChantiers(c, u.id, b.chantiers);
   });

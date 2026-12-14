@@ -229,3 +229,23 @@ h3 { font-size: 18px; }
 @media (max-width: 900px) { .g5 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .nb.grand, b.grand { font-size: 20px; display: block; margin-top: 2px; }
 .champ-recherche { border: 1px solid var(--trait); border-radius: 10px; padding: 9px 12px; font: inherit; min-width: 220px; background: #fff; }
+
+/* Équipes et PV */
+.point-equipe { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; }
+.pastille-equipe { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--fond); border: 1px solid var(--trait); white-space: nowrap; }
+.barre-avancement { height: 8px; border-radius: 4px; background: var(--trait-2); overflow: hidden; }
+.barre-avancement > div { height: 100%; border-radius: 4px; background: var(--or-1); }
+.barre-avancement.fini > div { background: #2F7D4F; }
+.carte-tache { display: flex; flex-direction: column; gap: 8px; text-align: left; width: 100%; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--trait); background: var(--carte); cursor: pointer; font: inherit; color: inherit; border-left: 5px solid var(--trait-fort); }
+.carte-tache:hover { border-color: var(--trait-fort); }
+.carte-tache.retard { box-shadow: inset 0 0 0 1px #E8B4AE; }
+.retard-txt { color: #B42318; font-weight: 600; }
+.taches { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; }
+.fil-suivi { display: flex; flex-direction: column; gap: 14px; border-left: 2px solid var(--trait); padding-left: 16px; margin-left: 6px; }
+.fil-suivi .etape { position: relative; }
+.fil-suivi .etape::before { content: ''; position: absolute; left: -23px; top: 4px; width: 12px; height: 12px; border-radius: 50%; background: var(--or-1); border: 2px solid var(--carte); }
+.vignettes { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.vignettes button { width: 92px; height: 92px; border-radius: 10px; overflow: hidden; border: 1px solid var(--trait); padding: 0; cursor: zoom-in; background: var(--fond); }
+.vignettes img { width: 100%; height: 100%; object-fit: cover; }
+.table-edit input, .table-edit select { width: 100%; height: 36px; border: 1px solid var(--trait); border-radius: 8px; padding: 0 8px; font: inherit; background: var(--carte); }
+.table-edit td { padding: 6px 8px; vertical-align: middle; }

@@ -17,7 +17,7 @@ export async function meView(ctx) {
     ORDER BY (c.statut = 'termine'), c.nom`, p)).rows;
   return {
     user: { id: ctx.id, nom: ctx.nom, initiales: ctx.trigramme, email: ctx.email },
-    role: ctx.role, perms: ctx.perms, tousChantiers: ctx.tousChantiers,
+    role: ctx.role, perms: ctx.perms, tousChantiers: ctx.tousChantiers, equipe: ctx.equipe, equipeRestreinte: ctx.equipeRestreinte,
     salons: salonsVisibles(ctx).map((s) => ({ code: s, libelle: SALON_LIBELLES[s] })),
     chantiers, societe,
   };

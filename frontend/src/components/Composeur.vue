@@ -33,7 +33,7 @@ import { api } from '../api.js';
 import { compresser } from '../images.js';
 import Icone from './Icone.vue';
 
-const props = defineProps({ chantierId: String, salons: Array, salonFixe: String });
+const props = defineProps({ chantierId: String, salons: Array, salonFixe: String, equipeId: String });
 const emit = defineEmits(['envoye']);
 const texte = ref(''), pieces = ref([]), prepa = ref(0), envoi = ref(false), erreur = ref(''), progression = ref(null), zone = ref(null);
 const salon = ref(props.salonFixe || '');
@@ -57,6 +57,7 @@ async function envoyer() {
   if (!texte.value.trim() && !pieces.value.length) return;
   const fd = new FormData();
   fd.append('salon', salon.value); fd.append('texte', texte.value);
+  if (props.equipeId) fd.append('equipe_id', props.equipeId);
   for (const p of pieces.value) fd.append('fichiers', p.file, p.file.name);
   envoi.value = true; progression.value = pieces.value.length ? 0 : null;
   try {

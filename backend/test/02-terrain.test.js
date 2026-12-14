@@ -73,8 +73,9 @@ test('paie de la période : avances, échéance créée, jours verrouillés', as
   const paie = (await i.get(`/api/paies/${r.body.id}`)).body;
   assert.equal(paie.statut, 'payee'); assert.equal(paie.lignes.find((l) => l.ouvrier_id === premier.ouvrier_id).avance, 200);
   // un jour payé ne se modifie plus, même par la direction
-  const g = (await i.get(`/api/chantiers/${ids.jnane}/pointage?jour=${fin}`)).body;
-  assert.equal((await i.put(`/api/chantiers/${ids.jnane}/pointage/${fin}`, { lignes: g.pointage.lignes.map((l) => ({ ouvrier_id: l.ouvrier_id, etat: 'present' })) })).status, 400);
+  const jourPaye = String((await i.get(`/api/chantiers/${ids.jnane}/pointage`)).body.recents.find((x) => x.paye).jour).slice(0, 10);
+  const g = (await i.get(`/api/chantiers/${ids.jnane}/pointage?jour=${jourPaye}`)).body;
+  assert.equal((await i.put(`/api/chantiers/${ids.jnane}/pointage/${jourPaye}`, { lignes: g.pointage.lignes.map((l) => ({ ouvrier_id: l.ouvrier_id, etat: 'present' })) })).status, 400);
 });
 
 test('gasoil : bon avec photo du ticket, prix calculé, annulation, dépenses du chantier', async () => {

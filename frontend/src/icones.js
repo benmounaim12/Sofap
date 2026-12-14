@@ -34,5 +34,9 @@ export const ICONES = {
   journal: '<path d="M4 4h12l4 4v12H4z"/><path d="M8 10h8M8 14h8M8 18h5"/>',
   alerte: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/>',
   coche: '<path d="M5 12l5 5 9-10"/>',
+  pv: '<rect x="5" y="3.5" width="14" height="18" rx="2"/><path d="M9 3.5h6v3H9z"/><path d="M8.5 11h7M8.5 14.5h7M8.5 18h4"/>',
+  tache: '<rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="M8 12.5l3 3 5.5-6.5"/>',
+  equipes: '<path d="M12 3l2.5 3.5H9.5z" /><rect x="3" y="8" width="18" height="12" rx="2"/><path d="M3 12.5h18M9 8v12M15 8v12"/>',
+  utilisateurs: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.2 3.6-7 8-7s8 2.8 8 7"/>',
   telecharger: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
 };

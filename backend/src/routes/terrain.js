@@ -2,7 +2,7 @@
 import { Router } from 'express';
 import { q, tx } from '../db.js';
 import { wrap, bad, notFound, forbidden, str, isUuid, isDate, money, round2 } from '../util.js';
-import { need, can, chantierAccessible, filtreChantiers, voitChantier } from '../perms.js';
+import { need, can, chantierAccessible, filtreChantiers, voitChantier, equipeDemandee, equipeInterneId } from '../perms.js';
 import { upload, supprimerFichiers } from '../uploads.js';
 import { publier, majResume } from '../fil.js';
 import { journaliser, dhs, jj } from '../audit.js';
@@ -24,7 +24,9 @@ function vueOuvrier(ctx, o) {
 
 terrainRouter.get('/chantiers/:id/ouvriers', need('pointage', 'voir'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
-  const rows = (await q(`SELECT * FROM ouvriers WHERE chantier_id = $1 AND (actif OR $2) ORDER BY actif DESC, metier NULLS LAST, nom`, [c.id, req.query.tous === '1'])).rows;
+  const equipe = req.ctx.equipeRestreinte || (req.query.equipe ? await equipeDemandee(req.ctx, req.query.equipe, c.id) : null);
+  const rows = (await q(`SELECT o.*, e.nom AS equipe_nom FROM ouvriers o JOIN equipes e ON e.id = o.equipe_id
+    WHERE o.chantier_id = $1 AND (o.actif OR $2) AND ($3::uuid IS NULL OR o.equipe_id = $3) ORDER BY o.actif DESC, e.interne DESC, o.metier NULLS LAST, o.nom`, [c.id, req.query.tous === '1', equipe])).rows;
   res.json(rows.map((o) => vueOuvrier(req.ctx, o)));
 }));
 
@@ -43,15 +45,16 @@ function lireOuvrier(ctx, b, avant = {}) {
 terrainRouter.post('/chantiers/:id/ouvriers', need('pointage', 'ajouter'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
   const o = lireOuvrier(req.ctx, req.body || {});
-  const r = (await q(`INSERT INTO ouvriers (nom, telephone, metier, chantier_id, tarif_jour, tarif_heure) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-    [o.nom, o.telephone, o.metier, c.id, o.tarif_jour, o.tarif_heure])).rows[0];
+  const equipe = await equipeDemandee(req.ctx, req.body?.equipe_id, c.id);
+  const r = (await q(`INSERT INTO ouvriers (nom, telephone, metier, chantier_id, tarif_jour, tarif_heure, equipe_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [o.nom, o.telephone, o.metier, c.id, o.tarif_jour, o.tarif_heure, equipe])).rows[0];
   await journaliser(req.ctx, { action: 'creation', entite: 'ouvrier', entiteId: r.id, libelle: `Ouvrier ${o.nom} ajouté au chantier ${c.nom}` });
   res.status(201).json(vueOuvrier(req.ctx, r));
 }));
 terrainRouter.put('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
   const avant = (await q('SELECT * FROM ouvriers WHERE id = $1', [req.params.id])).rows[0];
-  if (!avant || !voitChantier(req.ctx, avant.chantier_id)) throw notFound();
+  if (!avant || !voitChantier(req.ctx, avant.chantier_id) || (req.ctx.equipeRestreinte && avant.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
   const o = lireOuvrier(req.ctx, req.body || {}, avant);
   let chantierId = avant.chantier_id;
   if (req.body?.chantier_id && req.body.chantier_id !== avant.chantier_id) { await chantierAccessible(req.ctx, req.body.chantier_id); chantierId = req.body.chantier_id; }
@@ -63,8 +66,8 @@ terrainRouter.put('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (req,
 }));
 
 // ============================ Pointage ============================
-async function lirePointage(ctx, chantier, jour) {
-  const p = (await q('SELECT p.*, u.nom AS auteur_nom, v.nom AS valideur_nom FROM pointages p LEFT JOIN utilisateurs u ON u.id = p.auteur_id LEFT JOIN utilisateurs v ON v.id = p.valide_par WHERE chantier_id = $1 AND jour = $2', [chantier.id, jour])).rows[0];
+async function lirePointage(ctx, chantier, jour, equipe) {
+  const p = (await q('SELECT p.*, u.nom AS auteur_nom, v.nom AS valideur_nom FROM pointages p LEFT JOIN utilisateurs u ON u.id = p.auteur_id LEFT JOIN utilisateurs v ON v.id = p.valide_par WHERE p.chantier_id = $1 AND p.jour = $2 AND p.equipe_id = $3', [chantier.id, jour, equipe])).rows[0];
   const lignes = p ? (await q('SELECT l.*, o.nom, o.metier FROM pointage_lignes l JOIN ouvriers o ON o.id = l.ouvrier_id WHERE l.pointage_id = $1 ORDER BY o.metier NULLS LAST, o.nom', [p.id])).rows : [];
   const montants = can(ctx, 'pointage', 'montants');
   if (!montants) for (const l of lignes) { delete l.tarif; delete l.montant; }
@@ -81,10 +84,16 @@ terrainRouter.get('/chantiers/:id/pointage', need('pointage', 'voir'), wrap(asyn
   const c = await chantierAccessible(req.ctx, req.params.id);
   const jour = req.query.jour || aujourdhui();
   if (!isDate(jour)) throw bad('Date invalide.');
-  const ouvriers = (await q('SELECT * FROM ouvriers WHERE chantier_id = $1 AND actif ORDER BY metier NULLS LAST, nom', [c.id])).rows.map((o) => vueOuvrier(req.ctx, o));
+  const equipe = await equipeDemandee(req.ctx, req.query.equipe, c.id);
+  const ouvriers = (await q('SELECT * FROM ouvriers WHERE chantier_id = $1 AND equipe_id = $2 AND actif ORDER BY metier NULLS LAST, nom', [c.id, equipe])).rows.map((o) => vueOuvrier(req.ctx, o));
   const recents = (await q(`SELECT jour, (SELECT count(*) FROM pointage_lignes l WHERE l.pointage_id = p.id AND l.etat <> 'absent')::int AS presents, valide_le IS NOT NULL AS valide, paie_id IS NOT NULL AS paye
-    FROM pointages p WHERE chantier_id = $1 ORDER BY jour DESC LIMIT 14`, [c.id])).rows;
-  res.json({ jour, regle: c.regle_pointage, periodicite_paie: c.periodicite_paie, pointage: await lirePointage(req.ctx, c, jour), ouvriers, recents });
+    FROM pointages p WHERE chantier_id = $1 AND equipe_id = $2 ORDER BY jour DESC LIMIT 14`, [c.id, equipe])).rows;
+  // Équipes pointables sur ce chantier (un compte d'équipe ne voit que la sienne) ; la paie ne concerne que l'équipe SOFAP
+  const equipes = (await q(`SELECT e.id, e.nom, e.interne, e.couleur FROM chantier_equipes ce JOIN equipes e ON e.id = ce.equipe_id
+    WHERE ce.chantier_id = $1 AND ($2::uuid IS NULL OR e.id = $2) ORDER BY e.interne DESC, e.nom`, [c.id, req.ctx.equipeRestreinte])).rows;
+  const interne = equipes.find((e) => e.id === equipe)?.interne ?? false;
+  res.json({ jour, regle: c.regle_pointage, periodicite_paie: c.periodicite_paie, equipe, equipe_interne: interne, equipes,
+    pointage: await lirePointage(req.ctx, c, jour, equipe), ouvriers, recents });
 }));
 
 terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), wrap(async (req, res) => {
@@ -96,11 +105,13 @@ terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), 
   if (ecart > 7 && !can(req.ctx, 'pointage', 'valider')) throw forbidden('Un pointage de plus de 7 jours ne peut être saisi que par la direction.');
   const lignesIn = req.body?.lignes;
   if (!Array.isArray(lignesIn) || !lignesIn.length) throw bad('Pointez au moins un ouvrier.');
-  const ouvriers = new Map((await q('SELECT * FROM ouvriers WHERE chantier_id = $1', [c.id])).rows.map((o) => [o.id, o]));
+  const equipe = await equipeDemandee(req.ctx, req.body?.equipe_id || req.query.equipe, c.id);
+  const eq = (await q('SELECT id, nom, interne FROM equipes WHERE id = $1', [equipe])).rows[0];
+  const ouvriers = new Map((await q('SELECT * FROM ouvriers WHERE chantier_id = $1 AND equipe_id = $2', [c.id, equipe])).rows.map((o) => [o.id, o]));
   const vus = new Set();
   const lignes = lignesIn.map((l) => {
     const o = ouvriers.get(l.ouvrier_id);
-    if (!o) throw bad('Ouvrier inconnu sur ce chantier.');
+    if (!o) throw bad(`Ouvrier inconnu dans l'équipe ${eq.nom} sur ce chantier.`);
     if (vus.has(o.id)) throw bad(`${o.nom} est pointé deux fois.`); vus.add(o.id);
     if (!['present', 'demi', 'absent'].includes(l.etat)) throw bad('État de présence invalide.');
     let heures = null, tarif = 0, montant = 0;
@@ -116,18 +127,19 @@ terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), 
     return { ouvrier_id: o.id, etat: l.etat, heures, tarif, montant: round2(montant), note: str(l.note, 200) };
   });
   const r = await tx(async (cl) => {
-    let p = (await cl.query('SELECT * FROM pointages WHERE chantier_id = $1 AND jour = $2 FOR UPDATE', [c.id, jour])).rows[0];
+    let p = (await cl.query('SELECT * FROM pointages WHERE chantier_id = $1 AND jour = $2 AND equipe_id = $3 FOR UPDATE', [c.id, jour, equipe])).rows[0];
     if (p?.paie_id) throw bad('Ce jour est déjà compris dans une paie : il ne peut plus être modifié.');
     if (p?.valide_le && !can(req.ctx, 'pointage', 'valider')) throw forbidden('Ce pointage est validé : seule la direction peut le modifier.');
     const nouveau = !p;
-    if (!p) p = (await cl.query('INSERT INTO pointages (chantier_id, jour, regle, auteur_id) VALUES ($1,$2,$3,$4) RETURNING *', [c.id, jour, c.regle_pointage, req.ctx.id])).rows[0];
+    if (!p) p = (await cl.query('INSERT INTO pointages (chantier_id, jour, regle, auteur_id, equipe_id) VALUES ($1,$2,$3,$4,$5) RETURNING *', [c.id, jour, c.regle_pointage, req.ctx.id, equipe])).rows[0];
     else { await cl.query('DELETE FROM pointage_lignes WHERE pointage_id = $1', [p.id]); await cl.query('UPDATE pointages SET modifie_le = now(), regle = $2 WHERE id = $1', [p.id, c.regle_pointage]); }
     for (const l of lignes)
       await cl.query('INSERT INTO pointage_lignes (pointage_id, ouvrier_id, etat, heures, tarif, montant, note) VALUES ($1,$2,$3,$4,$5,$6,$7)', [p.id, l.ouvrier_id, l.etat, l.heures, l.tarif, l.montant, l.note]);
-    const resume = resumePointage(p, lignes, ouvriers);
+    const resume = { ...resumePointage(p, lignes, ouvriers), equipe: eq.nom };
+    if (!eq.interne) delete resume.montant;   // une équipe prestataire n'est pas payée sur le pointage
     const texte = jour === aujourdhui() ? null : `Pointage du ${jj(jour)}`;
     if (nouveau || !p.message_id) {
-      const mid = await publier(cl, { chantierId: c.id, salon: 'pointage', auteurId: req.ctx.id, texte, objetType: 'pointage', objetId: p.id, resume });
+      const mid = await publier(cl, { chantierId: c.id, salon: 'pointage', auteurId: req.ctx.id, texte, objetType: 'pointage', objetId: p.id, resume, equipeId: eq.id });
       await cl.query('UPDATE pointages SET message_id = $2 WHERE id = $1', [p.id, mid]);
     } else await majResume(cl, p.message_id, { ...resume, modifie: true });
     return { id: p.id, nouveau, resume };
@@ -139,7 +151,7 @@ terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), 
 terrainRouter.post('/pointages/:id/valider', need('pointage', 'valider'), wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
   const p = (await q('SELECT * FROM pointages WHERE id = $1', [req.params.id])).rows[0];
-  if (!p || !voitChantier(req.ctx, p.chantier_id)) throw notFound();
+  if (!p || !voitChantier(req.ctx, p.chantier_id) || (req.ctx.equipeRestreinte && p.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
   await tx(async (cl) => {
     await cl.query('UPDATE pointages SET valide_par = $2, valide_le = now() WHERE id = $1', [p.id, req.ctx.id]);
     if (p.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"valide": true}'::jsonb WHERE id = $1`, [p.message_id]);
@@ -148,15 +160,17 @@ terrainRouter.post('/pointages/:id/valider', need('pointage', 'valider'), wrap(a
 }));
 
 // ============================ Paie ============================
+// La paie concerne les ouvriers de l'équipe SOFAP ; les équipes prestataires sont payées sur leurs situations et factures.
 async function calculPaie(chantierId, debut, fin) {
+  const interne = await equipeInterneId();
   const rows = (await q(`SELECT o.id AS ouvrier_id, o.nom, o.metier,
       sum(CASE l.etat WHEN 'present' THEN 1 WHEN 'demi' THEN 0.5 ELSE 0 END)::float AS jours,
       COALESCE(sum(l.heures), 0)::float AS heures, sum(l.montant)::float AS montant,
       count(*) FILTER (WHERE p.paie_id IS NOT NULL)::int AS deja_payes
     FROM pointages p JOIN pointage_lignes l ON l.pointage_id = p.id JOIN ouvriers o ON o.id = l.ouvrier_id
-    WHERE p.chantier_id = $1 AND p.jour BETWEEN $2 AND $3 GROUP BY o.id ORDER BY o.metier NULLS LAST, o.nom`, [chantierId, debut, fin])).rows;
+    WHERE p.chantier_id = $1 AND p.jour BETWEEN $2 AND $3 AND p.equipe_id = $4 GROUP BY o.id ORDER BY o.metier NULLS LAST, o.nom`, [chantierId, debut, fin, interne])).rows;
   const jours = (await q(`SELECT count(*)::int AS n, count(*) FILTER (WHERE paie_id IS NOT NULL)::int AS payes, count(*) FILTER (WHERE valide_le IS NULL)::int AS non_valides
-    FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3`, [chantierId, debut, fin])).rows[0];
+    FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3 AND equipe_id = $4`, [chantierId, debut, fin, interne])).rows[0];
   return { lignes: rows, jours_pointes: jours.n, jours_deja_payes: jours.payes, jours_non_valides: jours.non_valides, total: round2(rows.reduce((s, r) => s + r.montant, 0)) };
 }
 terrainRouter.get('/chantiers/:id/paie', need('pointage', 'montants'), wrap(async (req, res) => {
@@ -173,7 +187,8 @@ terrainRouter.post('/chantiers/:id/paies', need('pointage', 'valider'), wrap(asy
   if (!isDate(debut) || !isDate(fin) || fin < debut) throw bad('Période invalide.');
   const avances = req.body.avances || {};
   const r = await tx(async (cl) => {
-    await cl.query('SELECT id FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3 FOR UPDATE', [c.id, debut, fin]);
+    const interne = await equipeInterneId();
+    await cl.query('SELECT id FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3 AND equipe_id = $4 FOR UPDATE', [c.id, debut, fin, interne]);
     const calc = await calculPaie(c.id, debut, fin);
     if (!calc.jours_pointes) throw bad('Aucun pointage sur cette période.');
     if (calc.jours_deja_payes) throw bad('Une partie de cette période est déjà payée : choisissez une période qui commence après la dernière paie.');
@@ -187,7 +202,7 @@ terrainRouter.post('/chantiers/:id/paies', need('pointage', 'valider'), wrap(asy
     }
     total = round2(total);
     await cl.query('UPDATE paies SET total = $2 WHERE id = $1', [p.id, total]);
-    await cl.query('UPDATE pointages SET paie_id = $1, valide_le = COALESCE(valide_le, now()), valide_par = COALESCE(valide_par, $5) WHERE chantier_id = $2 AND jour BETWEEN $3 AND $4', [p.id, c.id, debut, fin, req.ctx.id]);
+    await cl.query('UPDATE pointages SET paie_id = $1, valide_le = COALESCE(valide_le, now()), valide_par = COALESCE(valide_par, $5) WHERE chantier_id = $2 AND jour BETWEEN $3 AND $4 AND equipe_id = $6', [p.id, c.id, debut, fin, req.ctx.id, interne]);
     const resume = { debut, fin, ouvriers: calc.lignes.length, montant: total };
     await publier(cl, { chantierId: c.id, salon: 'pointage', auteurId: req.ctx.id, objetType: 'paie', objetId: p.id, resume });
     const e = (await cl.query(`INSERT INTO echeances (chantier_id, type, sens, libelle, beneficiaire, montant, date_echeance, objet_type, objet_id, auteur_id)
@@ -210,12 +225,18 @@ terrainRouter.get('/paies/:id', need('pointage', 'montants'), wrap(async (req, r
 terrainRouter.get('/chantiers/:id/gasoil', need('gasoil', 'voir'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
   const montants = can(req.ctx, 'gasoil', 'montants');
-  const bons = (await q(`SELECT b.*, u.nom AS auteur_nom FROM bons_gasoil b LEFT JOIN utilisateurs u ON u.id = b.auteur_id WHERE chantier_id = $1 ORDER BY jour DESC, cree_le DESC LIMIT 100`, [c.id])).rows;
+  const equipe = req.ctx.equipeRestreinte || (req.query.equipe ? await equipeDemandee(req.ctx, req.query.equipe, c.id) : null);
+  const bons = (await q(`SELECT b.*, u.nom AS auteur_nom, e.nom AS equipe_nom, e.couleur AS equipe_couleur FROM bons_gasoil b LEFT JOIN utilisateurs u ON u.id = b.auteur_id JOIN equipes e ON e.id = b.equipe_id
+    WHERE chantier_id = $1 AND ($2::uuid IS NULL OR b.equipe_id = $2) ORDER BY jour DESC, b.cree_le DESC LIMIT 100`, [c.id, equipe])).rows;
   const mois = (await q(`SELECT engin, sum(litres)::float AS litres, sum(montant)::float AS montant, count(*)::int AS bons FROM bons_gasoil
-     WHERE chantier_id = $1 AND annule_le IS NULL AND date_trunc('month', jour) = date_trunc('month', current_date) GROUP BY engin ORDER BY 2 DESC`, [c.id])).rows;
-  const engins = (await q('SELECT DISTINCT engin FROM bons_gasoil WHERE chantier_id = $1 ORDER BY engin', [c.id])).rows.map((r) => r.engin);
+     WHERE chantier_id = $1 AND ($2::uuid IS NULL OR equipe_id = $2) AND annule_le IS NULL AND date_trunc('month', jour) = date_trunc('month', current_date) GROUP BY engin ORDER BY 2 DESC`, [c.id, equipe])).rows;
+  // Engins proposés : ceux déjà servis, plus le matériel des équipes présentes sur ce chantier
+  const engins = (await q(`SELECT engin FROM (SELECT DISTINCT engin FROM bons_gasoil WHERE chantier_id = $1 AND ($2::uuid IS NULL OR equipe_id = $2)
+      UNION SELECT designation || COALESCE(' ' || reference, '') FROM materiels WHERE actif AND chantier_id = $1 AND ($2::uuid IS NULL OR equipe_id = $2)) x ORDER BY engin`, [c.id, equipe])).rows.map((r) => r.engin);
+  const equipes = (await q(`SELECT e.id, e.nom, e.interne, e.couleur FROM chantier_equipes ce JOIN equipes e ON e.id = ce.equipe_id
+    WHERE ce.chantier_id = $1 AND ($2::uuid IS NULL OR e.id = $2) ORDER BY e.interne DESC, e.nom`, [c.id, req.ctx.equipeRestreinte])).rows;
   if (!montants) { for (const b of bons) { delete b.montant; delete b.prix_litre; } for (const m of mois) delete m.montant; }
-  res.json({ bons, mois, engins });
+  res.json({ bons, mois, engins, equipes });
 }));
 
 terrainRouter.post('/chantiers/:id/gasoil', need('gasoil', 'ajouter'), avecFichiers('fichiers', 4), wrap(async (req, res) => {
@@ -234,11 +255,13 @@ terrainRouter.post('/chantiers/:id/gasoil', need('gasoil', 'ajouter'), avecFichi
     if (montant == null && prix != null) montant = round2(prix * litres);
     if (prix == null && montant) prix = Math.round((montant / litres) * 1000) / 1000;
     if (montant == null) montant = 0;
+    const equipe = await equipeDemandee(req.ctx, b.equipe_id, c.id);
+    const eq = (await q('SELECT nom, interne FROM equipes WHERE id = $1', [equipe])).rows[0];
     const r = await tx(async (cl) => {
-      const bon = (await cl.query(`INSERT INTO bons_gasoil (chantier_id, jour, engin, litres, prix_litre, montant, compteur, station, auteur_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING *`,
-        [c.id, jour, engin, litres, prix, montant, str(b.compteur, 40), str(b.station, 80), req.ctx.id])).rows[0];
+      const bon = (await cl.query(`INSERT INTO bons_gasoil (chantier_id, jour, engin, litres, prix_litre, montant, compteur, station, auteur_id, equipe_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [c.id, jour, engin, litres, prix, montant, str(b.compteur, 40), str(b.station, 80), req.ctx.id, equipe])).rows[0];
       const mid = await publier(cl, { chantierId: c.id, salon: 'gasoil', auteurId: req.ctx.id, texte: str(b.note, 500), objetType: 'gasoil', objetId: bon.id,
-        resume: { jour, engin, litres, montant, compteur: bon.compteur, station: bon.station }, fichiers: files });
+        resume: { jour, engin, litres, montant, compteur: bon.compteur, station: bon.station, equipe: eq.interne ? undefined : eq.nom }, fichiers: files, equipeId: equipe });
       await cl.query('UPDATE bons_gasoil SET message_id = $2 WHERE id = $1', [bon.id, mid]);
       return bon;
     });
@@ -249,7 +272,7 @@ terrainRouter.post('/chantiers/:id/gasoil', need('gasoil', 'ajouter'), avecFichi
 terrainRouter.delete('/gasoil/:id', wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
   const b = (await q('SELECT * FROM bons_gasoil WHERE id = $1 AND annule_le IS NULL', [req.params.id])).rows[0];
-  if (!b || !voitChantier(req.ctx, b.chantier_id) || !can(req.ctx, 'gasoil', 'voir')) throw notFound();
+  if (!b || !voitChantier(req.ctx, b.chantier_id) || !can(req.ctx, 'gasoil', 'voir') || (req.ctx.equipeRestreinte && b.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
   const recent = b.auteur_id === req.ctx.id && Date.now() - new Date(b.cree_le) < 60 * 60_000;
   if (!recent && !can(req.ctx, 'gasoil', 'supprimer')) throw forbidden('Seule la direction peut annuler ce bon.');
   await tx(async (cl) => {
