@@ -1,7 +1,7 @@
 <template>
   <div v-if="f" class="page" style="max-width: 1200px">
     <div class="titre-page">
-      <div><div class="surtitre"><RouterLink to="/fournisseurs">Fournisseurs</RouterLink></div><h1 style="margin-top: 6px">{{ f.nom }}</h1>
+      <div><div class="surtitre"><RouterLink to="/fournisseurs">Fournisseurs</RouterLink></div><h1 style="margin-top: 6px">{{ f.nom }} <span v-if="f.actif === false" class="pastille">archivé</span></h1>
         <div class="discret petit">{{ [f.ice && 'ICE ' + f.ice, f.contact, f.telephone, f.email, f.ville, f.rib && 'RIB ' + f.rib, `paiement à ${f.delai_paiement_jours} j`].filter(Boolean).join(' · ') }}</div></div>
       <button v-if="can('fournisseurs', 'modifier')" class="btn" @click="edition = f">Modifier</button>
     </div>
@@ -45,7 +45,7 @@
       <table class="tableau"><thead><tr><th>Chantier</th><th class="d">Factures</th><th v-if="f.compte" class="d">TTC</th></tr></thead>
         <tbody><tr v-for="x in f.par_chantier" :key="x.nom"><td>{{ x.nom }}</td><td class="d nb">{{ x.nb }}</td><td v-if="f.compte" class="d nb">{{ nombre(x.ttc) }}</td></tr></tbody></table>
     </div>
-    <FournisseurForm v-if="edition" :fournisseur="edition" @fermer="edition = null" @ok="() => { edition = null; charger(); }" />
+    <FournisseurForm v-if="edition" :fournisseur="edition" @fermer="edition = null" @ok="() => { edition = null; charger(); }" @supprime="(r) => (r.archive ? (edition = null, charger()) : $router.push('/fournisseurs'))" />
   </div>
 </template>
 <script setup>

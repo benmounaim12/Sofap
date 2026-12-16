@@ -1,7 +1,7 @@
 // Lot 5 : clients et leurs projets (vision client : encours, relevé, synthèse par projet) ; fiche et compte fournisseur.
 import { Router } from 'express';
 import { q, tx } from '../db.js';
-import { wrap, bad, notFound, str, isUuid, round2 } from '../util.js';
+import { wrap, bad, notFound, str, isUuid, round2, supprimerOuArchiver, libelleRetrait } from '../util.js';
 import { need, needAny, can } from '../perms.js';
 import { journaliser } from '../audit.js';
 import { depensesParChantier } from './chantiers.js';
@@ -141,6 +141,22 @@ tiersRouter.post('/projets', need('clients', 'ajouter'), wrap(async (req, res) =
   });
   await journaliser(req.ctx, { action: 'creation', entite: 'projet', entiteId: id, libelle: `Projet ${p.nom} ajouté` });
   res.status(201).json({ id });
+}));
+tiersRouter.delete('/clients/:id', need('clients', 'modifier'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const c = (await q('SELECT id, nom FROM clients WHERE id = $1', [req.params.id])).rows[0]; if (!c) throw notFound();
+  const r = await supprimerOuArchiver(q, 'clients', c.id);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'client', entiteId: c.id, libelle: libelleRetrait(`Client ${c.nom}`, r) });
+  res.json(r);
+}));
+tiersRouter.delete('/projets/:id', need('clients', 'modifier'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const p = (await q('SELECT id, nom FROM projets WHERE id = $1', [req.params.id])).rows[0]; if (!p) throw notFound();
+  const n = (await q('SELECT count(*)::int AS n FROM chantiers WHERE projet_id = $1', [p.id])).rows[0].n;
+  if (n) throw bad(`Ce projet a ${n} chantier(s) : rattachez-les à un autre projet ou supprimez-les d'abord.`);
+  await q('DELETE FROM projets WHERE id = $1', [p.id]);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'projet', entiteId: p.id, libelle: `Projet ${p.nom} supprimé` });
+  res.json({ supprime: true });
 }));
 tiersRouter.put('/projets/:id', need('clients', 'modifier'), wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();

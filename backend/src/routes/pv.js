@@ -292,6 +292,32 @@ pvRouter.post('/taches/:id/suivis', need('pv', 'ajouter'), avecFichiers('fichier
   } catch (e) { supprimerFichiers(files); throw e; }
 }));
 
+// Suppression d'un suivi (mauvaise photo, mauvais avancement) : par son auteur dans les 24 h, sinon par la direction (pv · supprimer).
+// L'avancement et le statut de la tâche reviennent au suivi précédent ; le message et ses photos sont retirés du salon.
+pvRouter.delete('/suivis/:id', need('pv', 'voir'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const sv = (await q('SELECT * FROM tache_suivis WHERE id = $1', [req.params.id])).rows[0]; if (!sv) throw notFound();
+  const t = await tacheAccessible(req.ctx, sv.tache_id);
+  if (req.ctx.equipeRestreinte && t.equipe_id !== req.ctx.equipeRestreinte) throw notFound();
+  const recent = sv.auteur_id === req.ctx.id && Date.now() - new Date(sv.cree_le) < 24 * 3600_000;
+  if (!recent && !can(req.ctx, 'pv', 'supprimer')) throw forbidden('Seule la direction peut supprimer ce suivi.');
+  const pj = sv.message_id ? (await q('SELECT fichier FROM pieces_jointes WHERE message_id = $1', [sv.message_id])).rows : [];
+  await tx(async (cl) => {
+    await cl.query('DELETE FROM tache_suivis WHERE id = $1', [sv.id]);
+    if (sv.message_id) {
+      await cl.query('UPDATE messages SET supprime_le = now() WHERE id = $1', [sv.message_id]);
+      await cl.query('DELETE FROM pieces_jointes WHERE message_id = $1', [sv.message_id]);
+    }
+    const prec = (await cl.query('SELECT avancement, statut FROM tache_suivis WHERE tache_id = $1 ORDER BY cree_le DESC LIMIT 1', [t.id])).rows[0];
+    const avancement = prec ? prec.avancement : 0, statut = prec ? prec.statut : 'a_faire';
+    if (t.statut !== 'annulee')
+      await cl.query(`UPDATE taches SET avancement = $2, statut = $3, maj_le = now(), terminee_le = CASE WHEN $3 = 'terminee' THEN terminee_le ELSE NULL END WHERE id = $1`, [t.id, avancement, statut]);
+  });
+  supprimerFichiers(pj);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'tache', entiteId: t.id, libelle: `Suivi supprimé sur la tâche « ${t.titre} »` });
+  res.json({ ok: true });
+}));
+
 // ---------------------------------------------------------------- PDF du PV
 const require = createRequire(import.meta.url);
 const PdfPrinter = require('pdfmake');

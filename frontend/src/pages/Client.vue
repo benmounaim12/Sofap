@@ -1,7 +1,7 @@
 <template>
   <div v-if="c" class="page" style="max-width: 1200px">
     <div class="titre-page">
-      <div><div class="surtitre"><RouterLink to="/clients">Clients</RouterLink> · {{ c.code }}</div><h1 style="margin-top: 6px">{{ c.nom }}</h1>
+      <div><div class="surtitre"><RouterLink to="/clients">Clients</RouterLink> · {{ c.code }}</div><h1 style="margin-top: 6px">{{ c.nom }} <span v-if="c.actif === false" class="pastille">archivé</span></h1>
         <div class="discret petit">{{ [TYPES[c.type], c.ice && 'ICE ' + c.ice, c.contact, c.telephone, c.email, c.ville].filter(Boolean).join(' · ') }}</div></div>
       <div class="ligne" style="gap: 8px">
         <button v-if="can('clients', 'modifier')" class="btn" @click="edition = c">Modifier</button>
@@ -62,7 +62,7 @@
           <td class="d nb" style="color: var(--vert-encre)">{{ l.credit != null ? nombre(l.credit) : '' }}</td><td class="d nb"><b>{{ nombre(l.solde) }}</b></td></tr></tbody></table>
     </div>
 
-    <ClientForm v-if="edition" :client="edition" @fermer="edition = null" @ok="() => { edition = null; charger(); }" />
+    <ClientForm v-if="edition" :client="edition" @fermer="edition = null" @ok="() => { edition = null; charger(); }" @supprime="(r) => (r.archive ? (edition = null, charger()) : $router.push('/clients'))" />
     <ChantierForm v-if="nouveauChantier" :chantier="{}" :projet-id="nouveauChantier" @fermer="nouveauChantier = null" @ok="(id) => $router.push('/chantiers/' + id)" />
     <div v-if="projet" class="voile" @click.self="projet = null">
       <form class="fenetre" role="dialog" aria-modal="true" @submit.prevent="enregistrerProjet">
@@ -75,7 +75,7 @@
           <label class="champ large">Description<input v-model="projet.description" maxlength="1000"></label>
         </div>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
-        <div class="pied-fenetre"><button type="button" class="btn" @click="projet = null">Annuler</button><button class="btn noir">Enregistrer</button></div>
+        <div class="pied-fenetre"><button v-if="projet.id" type="button" class="btn danger" style="margin-right: auto" @click="supprimerProjet">Supprimer</button><button type="button" class="btn" @click="projet = null">Annuler</button><button class="btn noir">Enregistrer</button></div>
       </form>
     </div>
   </div>
@@ -83,7 +83,7 @@
 <script setup>
 import { ref, onMounted } from 'vue';
 import { api } from '../api.js';
-import { can, toast } from '../store.js';
+import { can, toast, confirmDialog } from '../store.js';
 import { dhs, nombre, jj, STATUTS } from '../utils.js';
 import Icone from '../components/Icone.vue';
 import ClientForm from '../components/ClientForm.vue';
@@ -98,6 +98,10 @@ async function enregistrerProjet() {
     if (projet.value.id) await api.put('/projets/' + projet.value.id, projet.value); else await api.post('/projets', projet.value);
     projet.value = null; toast('Projet enregistré'); await charger();
   } catch (e) { erreur.value = e.message; }
+}
+async function supprimerProjet() {
+  if (!(await confirmDialog(`Supprimer le projet ${projet.value.nom} ?`, 'Supprimer'))) return;
+  try { await api.del('/projets/' + projet.value.id); projet.value = null; toast('Projet supprimé'); await charger(); } catch (e) { erreur.value = e.message; }
 }
 onMounted(charger);
 </script>

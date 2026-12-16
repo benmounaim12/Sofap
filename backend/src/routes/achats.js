@@ -1,7 +1,7 @@
 // Lot 3 : factures fournisseurs (photo ou PDF lus automatiquement), fournisseurs, budget par poste, dépôt central
 import { Router } from 'express';
 import { q, tx } from '../db.js';
-import { wrap, bad, notFound, forbidden, str, isUuid, isDate, money, round2 } from '../util.js';
+import { wrap, bad, notFound, forbidden, str, isUuid, isDate, money, round2, supprimerOuArchiver, libelleRetrait } from '../util.js';
 import { need, needAny, can, chantierAccessible, filtreChantiers, voitChantier } from '../perms.js';
 import { upload, supprimerFichiers, cheminFichier } from '../uploads.js';
 import { publier, majResume } from '../fil.js';
@@ -22,7 +22,7 @@ const numOuNull = (v) => (v === '' || v == null ? null : money(v));
 achatsRouter.get('/fournisseurs', needAny([['fournisseurs', 'voir'], ['factures', 'voir']]), wrap(async (req, res) => {
   const t = str(req.query.q, 80);
   const rows = (await q(`SELECT f.*, (SELECT count(*) FROM factures x WHERE x.fournisseur_id = f.id AND x.statut = 'validee')::int AS nb_factures
-    FROM fournisseurs f WHERE ($1::text IS NULL OR f.nom ILIKE '%' || $1 || '%' OR f.ice = $1) ORDER BY f.nom LIMIT 200`, [t])).rows;
+    FROM fournisseurs f WHERE ($1::text IS NULL OR f.nom ILIKE '%' || $1 || '%' OR f.ice = $1) ORDER BY f.actif DESC, f.nom LIMIT 200`, [t])).rows;
   res.json(rows);
 }));
 function lireFournisseur(b, avant = {}) {
@@ -35,7 +35,8 @@ function lireFournisseur(b, avant = {}) {
   const rib = b.rib !== undefined ? (str(b.rib, 40)?.replace(/\s/g, '') || null) : avant.rib ?? null;
   if (rib && !/^\d{24}$/.test(rib)) throw bad('Le RIB compte 24 chiffres.');
   return { nom, ice, if_fiscal: v('if_fiscal', 30), rc: v('rc', 30), telephone: v('telephone', 40), adresse: v('adresse', 300), delai_paiement_jours: delai,
-    email: v('email', 120), contact: v('contact', 120), ville: v('ville', 80), rib, notes: v('notes', 1000) };
+    email: v('email', 120), contact: v('contact', 120), ville: v('ville', 80), rib, notes: v('notes', 1000),
+    actif: b.actif !== undefined ? !!b.actif : avant.actif ?? true };
 }
 achatsRouter.post('/fournisseurs', need('fournisseurs', 'ajouter'), wrap(async (req, res) => {
   const f = lireFournisseur(req.body || {});
@@ -48,6 +49,13 @@ achatsRouter.put('/fournisseurs/:id', need('fournisseurs', 'modifier'), wrap(asy
   const f = lireFournisseur(req.body || {}, avant);
   await q(`UPDATE fournisseurs SET ${Object.keys(f).map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [avant.id, ...Object.values(f)]);
   res.json({ ok: true });
+}));
+achatsRouter.delete('/fournisseurs/:id', need('fournisseurs', 'modifier'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const f = (await q('SELECT id, nom FROM fournisseurs WHERE id = $1', [req.params.id])).rows[0]; if (!f) throw notFound();
+  const r = await supprimerOuArchiver(q, 'fournisseurs', f.id);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'fournisseur', entiteId: f.id, libelle: libelleRetrait(`Fournisseur ${f.nom}`, r) });
+  res.json(r);
 }));
 
 // ============================ Factures ============================
@@ -317,6 +325,15 @@ achatsRouter.post('/depot/articles', need('depot', 'valider'), wrap(async (req, 
   const r = (await q('INSERT INTO articles (designation, unite, categorie, seuil_alerte) VALUES ($1,$2,$3,$4) RETURNING id', [designation, unite, str(req.body?.categorie, 60), seuil])).rows[0];
   res.status(201).json({ id: r.id });
 }));
+achatsRouter.delete('/depot/articles/:id', need('depot', 'valider'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const a = (await q('SELECT id, designation FROM articles WHERE id = $1', [req.params.id])).rows[0]; if (!a) throw notFound();
+  const stock = Number((await q('SELECT COALESCE(sum(quantite), 0) AS s FROM mouvements_depot WHERE article_id = $1', [a.id])).rows[0].s);
+  if (stock !== 0) throw bad(`Il reste ${stock} en stock pour ${a.designation} : faites d'abord un inventaire à zéro.`);
+  const r = await supprimerOuArchiver(q, 'articles', a.id);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'article', entiteId: a.id, libelle: libelleRetrait(`Article ${a.designation}`, r) });
+  res.json(r);
+}));
 achatsRouter.put('/depot/articles/:id', need('depot', 'valider'), wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
   const designation = str(req.body?.designation, 200); if (!designation) throw bad('Indiquez la désignation.');
@@ -416,6 +433,19 @@ achatsRouter.post('/depot/demandes/:id/refuser', need('depot', 'valider'), wrap(
   await tx(async (cl) => {
     await cl.query(`UPDATE demandes_materiel SET statut = 'refusee', motif_refus = $2, traite_par = $3, traite_le = now() WHERE id = $1`, [d.id, motif, req.ctx.id]);
     await publier(cl, { chantierId: d.chantier_id, salon: 'budget', auteurId: req.ctx.id, texte: `Demande de matériel refusée : ${motif}` });
+  });
+  res.json({ ok: true });
+}));
+// Le demandeur (ou le dépôt) annule une demande encore en attente : elle passe « refusée » avec le motif d'annulation.
+achatsRouter.post('/depot/demandes/:id/annuler', need('depot', 'voir'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const d = (await q('SELECT * FROM demandes_materiel WHERE id = $1', [req.params.id])).rows[0];
+  if (!d || !voitChantier(req.ctx, d.chantier_id)) throw notFound();
+  if (d.statut !== 'demandee') throw bad('Cette demande est déjà traitée.');
+  if (d.auteur_id !== req.ctx.id && !can(req.ctx, 'depot', 'valider')) throw forbidden('Seul le demandeur ou le dépôt peut annuler cette demande.');
+  await tx(async (cl) => {
+    await cl.query(`UPDATE demandes_materiel SET statut = 'refusee', motif_refus = $2, traite_par = $3, traite_le = now() WHERE id = $1`, [d.id, `Annulée par ${req.ctx.nom}`, req.ctx.id]);
+    await publier(cl, { chantierId: d.chantier_id, salon: 'budget', auteurId: req.ctx.id, texte: 'Demande de matériel annulée' });
   });
   res.json({ ok: true });
 }));

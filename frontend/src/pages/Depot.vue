@@ -48,6 +48,8 @@
           <div v-if="d.motif_refus" class="discret petit">Motif : {{ d.motif_refus }}</div>
           <div v-if="d.statut === 'demandee' && can('depot', 'valider')" class="pied-fenetre">
             <button class="btn danger" @click="refuser(d)">Refuser</button><button class="btn noir" @click="livrer(d)">Livrer au chantier</button></div>
+          <div v-else-if="d.statut === 'demandee' && d.auteur_id === state.me.id" class="pied-fenetre">
+            <button class="btn danger" @click="annulerDemande(d)">Annuler ma demande</button></div>
         </div>
       </div>
     </template>
@@ -88,7 +90,7 @@
           <label class="champ">Seuil d'alerte<input v-model.number="article.seuil_alerte" type="number" min="0" step="any"></label>
         </div>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
-        <div class="pied-fenetre"><button type="button" class="btn" @click="article = null">Annuler</button><button class="btn noir">Enregistrer</button></div>
+        <div class="pied-fenetre"><button v-if="article.id" type="button" class="btn danger" style="margin-right: auto" @click="supprimerArticle">Supprimer</button><button type="button" class="btn" @click="article = null">Annuler</button><button class="btn noir">Enregistrer</button></div>
       </form>
     </div>
 
@@ -152,5 +154,14 @@ async function ajuster() {
 }
 onMounted(async () => { await charger(); if (route.query.demande && can('depot', 'ajouter')) ouvrirDemande(route.query.demande); });
 watch(onglet, charger);
+async function annulerDemande(d) {
+  if (!(await confirmDialog('Annuler cette demande de matériel ?', 'Annuler la demande'))) return;
+  try { await api.post(`/depot/demandes/${d.id}/annuler`); toast('Demande annulée'); await charger(); } catch (e) { toast(e.message); }
+}
+async function supprimerArticle() {
+  if (!(await confirmDialog(`Supprimer l'article ${article.value.designation} ?\nS'il a déjà des mouvements, il sera archivé (retiré du stock affiché) pour garder l'historique.`, 'Supprimer'))) return;
+  try { const r = await api.del(`/depot/articles/${article.value.id}`); article.value = null; toast(r.archive ? 'Article archivé' : 'Article supprimé'); await charger(); }
+  catch (e) { erreur.value = e.message; }
+}
 </script>
 <style scoped>.saisie { width: 90px; height: 36px; border: 1px solid var(--trait-fort); border-radius: 8px; padding: 0 8px; text-align: right; }</style>

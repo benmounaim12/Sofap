@@ -19,6 +19,21 @@ export const money = (v) => {
 };
 export const round2 = (n) => Math.round(n * 100) / 100;
 
+// Suppression d'une fiche de référence (client, fournisseur, article…) : supprimée si rien n'y est rattaché,
+// sinon archivée (actif = false) pour garder l'historique. `table` est fixée dans le code, jamais issue de la requête.
+export async function supprimerOuArchiver(q, table, id) {
+  try {
+    const r = await q(`DELETE FROM ${table} WHERE id = $1`, [id]);
+    return { supprime: r.rowCount > 0, archive: false };
+  } catch (e) {
+    if (e.code !== '23503') throw e;
+    await q(`UPDATE ${table} SET actif = false WHERE id = $1`, [id]);
+    return { supprime: false, archive: true };
+  }
+}
+
+export const libelleRetrait = (nom, r) => (r.archive ? `${nom} archivé (des données y sont rattachées)` : `${nom} supprimé`);
+
 // Traduction des erreurs PostgreSQL en messages lisibles
 export function pgMessage(e) {
   if (!e || !e.code) return null;

@@ -81,6 +81,23 @@ terrainRouter.delete('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (r
 }));
 
 // ============================ Pointage ============================
+// Suppression du pointage d'un jour (jour pointé par erreur) : impossible une fois compris dans une paie.
+terrainRouter.delete('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  if (!isDate(req.params.jour)) throw bad('Date invalide.');
+  const equipe = req.ctx.equipeRestreinte || await equipeDemandee(req.ctx, req.query.equipe, c.id);
+  const p = (await q('SELECT * FROM pointages WHERE chantier_id = $1 AND jour = $2 AND equipe_id = $3', [c.id, req.params.jour, equipe])).rows[0];
+  if (!p) throw notFound();
+  if (p.paie_id) throw bad('Ce jour est compris dans une paie : annulez d\'abord la paie.');
+  if (p.valide_le && !can(req.ctx, 'pointage', 'valider')) throw forbidden('Ce pointage est validé : seule la direction peut le supprimer.');
+  await tx(async (cl) => {
+    if (p.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"annule": true}'::jsonb WHERE id = $1`, [p.message_id]);
+    await cl.query('DELETE FROM pointages WHERE id = $1', [p.id]);
+  });
+  await journaliser(req.ctx, { action: 'suppression', entite: 'pointage', entiteId: p.id, libelle: `Pointage du ${jj(p.jour)} supprimé (${c.nom})` });
+  res.json({ ok: true });
+}));
+
 async function lirePointage(ctx, chantier, jour, equipe) {
   const p = (await q('SELECT p.*, u.nom AS auteur_nom, v.nom AS valideur_nom FROM pointages p LEFT JOIN utilisateurs u ON u.id = p.auteur_id LEFT JOIN utilisateurs v ON v.id = p.valide_par WHERE p.chantier_id = $1 AND p.jour = $2 AND p.equipe_id = $3', [chantier.id, jour, equipe])).rows[0];
   const lignes = p ? (await q('SELECT l.*, o.nom, o.metier FROM pointage_lignes l JOIN ouvriers o ON o.id = l.ouvrier_id WHERE l.pointage_id = $1 ORDER BY o.metier NULLS LAST, o.nom', [p.id])).rows : [];
@@ -226,6 +243,24 @@ terrainRouter.post('/chantiers/:id/paies', need('pointage', 'valider'), wrap(asy
   });
   await journaliser(req.ctx, { action: 'creation', entite: 'paie', entiteId: r.id, libelle: `Paie ${c.nom} du ${jj(debut)} au ${jj(fin)} : ${dhs(r.total)}` });
   res.status(201).json(r);
+}));
+
+// Annulation d'une paie clôturée par erreur (mauvaise période, avance oubliée…) : tant que son échéance n'est pas réglée,
+// la paie et son échéance sont supprimées et les jours pointés redeviennent modifiables.
+terrainRouter.delete('/paies/:id', need('pointage', 'valider'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const p = (await q('SELECT * FROM paies WHERE id = $1', [req.params.id])).rows[0];
+  if (!p || !voitChantier(req.ctx, p.chantier_id)) throw notFound();
+  const e = (await q(`SELECT * FROM echeances WHERE objet_type = 'paie' AND objet_id = $1 AND statut <> 'annulee'`, [p.id])).rows;
+  if (p.statut === 'payee' || e.some((x) => x.statut === 'reglee')) throw bad('Cette paie est déjà réglée : elle ne peut plus être annulée.');
+  await tx(async (cl) => {
+    await cl.query(`DELETE FROM echeances WHERE objet_type = 'paie' AND objet_id = $1`, [p.id]);
+    await cl.query('UPDATE pointages SET paie_id = NULL WHERE paie_id = $1', [p.id]);
+    await cl.query(`UPDATE messages SET resume = resume || '{"annule": true}'::jsonb WHERE objet_type = 'paie' AND objet_id = $1`, [p.id]);
+    await cl.query('DELETE FROM paies WHERE id = $1', [p.id]);
+  });
+  await journaliser(req.ctx, { action: 'suppression', entite: 'paie', entiteId: p.id, libelle: `Paie du ${jj(p.debut)} au ${jj(p.fin)} annulée (${dhs(p.total)})` });
+  res.json({ ok: true });
 }));
 
 terrainRouter.get('/paies/:id', need('pointage', 'montants'), wrap(async (req, res) => {

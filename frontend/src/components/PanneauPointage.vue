@@ -38,6 +38,7 @@
         <span>Présents <b>{{ compte('present') }}</b> · demi <b>{{ compte('demi') }}</b> · absents <b>{{ compte('absent') }}</b><template v-if="voitMontants"> · <b>{{ dhs(cout) }}</b></template></span>
         <div class="ligne" style="gap: 8px; flex-wrap: wrap">
           <button v-if="!verrou && peutSaisir" type="button" class="btn petit" @click="tousPresents">Tous présents</button>
+          <button v-if="d.pointage && !d.pointage.paie_id && peutSaisir && (!d.pointage.valide_le || can('pointage', 'valider'))" type="button" class="btn petit danger" @click="supprimerPointage">Supprimer ce pointage</button>
           <button v-if="d.pointage && !d.pointage.valide_le && can('pointage', 'valider')" type="button" class="btn petit" @click="valider">Valider</button>
           <button v-if="!verrou && peutSaisir" type="button" class="btn or" :disabled="envoi" @click="enregistrer">{{ d.pointage ? 'Enregistrer les changements' : 'Envoyer le pointage' }}</button>
         </div>
@@ -116,7 +117,8 @@
           <div v-if="paie.calc?.paies?.length">
             <div class="etiquette" style="margin-bottom: 6px">Paies précédentes</div>
             <div v-for="p in paie.calc.paies" :key="p.id" class="entre petit" style="padding: 6px 0; border-top: 1px solid var(--trait-2)">
-              <span>Du {{ jj(p.debut) }} au {{ jj(p.fin) }}</span><span><b>{{ dhs(p.total, 2) }}</b> · <span :class="p.statut === 'payee' ? '' : 'discret'">{{ p.statut === 'payee' ? 'payée' : 'à payer' }}</span></span></div>
+              <span>Du {{ jj(p.debut) }} au {{ jj(p.fin) }}</span><span><b>{{ dhs(p.total, 2) }}</b> · <span :class="p.statut === 'payee' ? '' : 'discret'">{{ p.statut === 'payee' ? 'payée' : 'à payer' }}</span>
+                <button v-if="p.statut !== 'payee' && can('pointage', 'valider')" type="button" class="btn lien petit" style="margin-left: 8px" @click="annulerPaie(p)">Annuler</button></span></div>
           </div>
         </div>
       </details>
@@ -201,6 +203,16 @@ async function ajouterOuvrier() {
     await api.post(`/chantiers/${props.chantierId}/ouvriers`, corps);
     Object.assign(nouvel, { nom: '', metier: '', telephone: '', tarif: '' }); toast('Ouvrier ajouté'); await charger(); if (gestion.liste.length) await chargerOuvriers();
   } catch (e) { erreur.value = e.message; }
+}
+async function supprimerPointage() {
+  if (!(await confirmDialog(`Supprimer le pointage du ${jj(jour.value)}${d.value.equipes?.length > 1 ? ' pour ' + nomEquipe.value : ''} ?`, 'Supprimer'))) return;
+  try { await api.del(`/chantiers/${props.chantierId}/pointage/${jour.value}` + qs({ equipe: equipe.value })); toast('Pointage supprimé'); await charger(); emit('change'); }
+  catch (e) { erreur.value = e.message; }
+}
+async function annulerPaie(p) {
+  if (!(await confirmDialog(`Annuler la paie du ${jj(p.debut)} au ${jj(p.fin)} (${dhs(p.total, 2)}) ?\nSon échéance est supprimée et les jours pointés redeviennent modifiables.`, 'Annuler la paie'))) return;
+  try { await api.del(`/paies/${p.id}`); toast('Paie annulée'); await chargerPaie(); await charger(); emit('change'); }
+  catch (e) { erreur.value = e.message; }
 }
 async function chargerOuvriers() {
   try { gestion.liste = await api.get(`/chantiers/${props.chantierId}/ouvriers` + qs({ tous: '1', equipe: equipe.value })); } catch (e) { erreur.value = e.message; }

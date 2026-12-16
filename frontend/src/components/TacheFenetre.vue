@@ -48,7 +48,8 @@
           <div v-if="!t.suivis.length" class="discret petit">Aucun suivi pour le moment.</div>
           <div v-else class="fil-suivi">
             <div v-for="x in t.suivis" :key="x.id" class="etape">
-              <div class="entre petit" style="gap: 8px"><span><b>{{ Math.round(x.avancement) }} %</b> · {{ STATUTS_TACHE[x.statut] }}</span><span class="discret">{{ x.auteur_nom }} · {{ quand(x.cree_le) }}</span></div>
+              <div class="entre petit" style="gap: 8px"><span><b>{{ Math.round(x.avancement) }} %</b> · {{ STATUTS_TACHE[x.statut] }}</span><span class="discret">{{ x.auteur_nom }} · {{ quand(x.cree_le) }}
+                <button v-if="peutSupprimerSuivi(x)" type="button" class="btn lien petit" style="margin-left: 6px" @click="supprimerSuivi(x)">Supprimer</button></span></div>
               <div v-if="x.commentaire" style="margin-top: 4px; white-space: pre-line">{{ x.commentaire }}</div>
               <div v-if="x.fichiers.length" class="vignettes">
                 <template v-for="f in x.fichiers" :key="f.id">
@@ -81,7 +82,7 @@
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue';
 import { api } from '../api.js';
-import { toast, confirmDialog } from '../store.js';
+import { state, can, toast, confirmDialog } from '../store.js';
 import { jj, quand, aujourdhui } from '../utils.js';
 import { compresser } from '../images.js';
 import Icone from './Icone.vue';
@@ -95,6 +96,12 @@ const s = reactive({ avancement: 0, commentaire: '' });
 const e = reactive({ titre: '', description: '', equipe_id: '', echeance: '', statut: 'a_faire' });
 const enRetard = computed(() => t.value && ['a_faire', 'en_cours'].includes(t.value.statut) && t.value.echeance && String(t.value.echeance).slice(0, 10) < aujourdhui());
 
+// Un suivi se supprime par son auteur dans les 24 h, ou par la direction (PV · supprimer)
+const peutSupprimerSuivi = (x) => can('pv', 'supprimer') || (x.auteur_id === state.me?.id && Date.now() - new Date(x.cree_le) < 24 * 3600_000);
+async function supprimerSuivi(x) {
+  if (!(await confirmDialog('Supprimer ce suivi et ses photos ?\nL\'avancement de la tâche revient au suivi précédent.', 'Supprimer'))) return;
+  try { await api.del(`/suivis/${x.id}`); toast('Suivi supprimé'); await charger(); emit('change'); } catch (err) { erreur.value = err.message; }
+}
 async function charger() {
   try {
     t.value = await api.get(`/taches/${props.id}`);

@@ -17,7 +17,7 @@
       <table class="tableau" style="min-width: 760px">
         <thead><tr><th>Code</th><th>Client</th><th>Type</th><th class="d">Projets</th><th class="d">Chantiers actifs</th><template v-if="montants"><th class="d">Facturé TTC</th><th class="d">Reste dû</th></template></tr></thead>
         <tbody>
-          <tr v-for="c in filtres" :key="c.id" style="cursor: pointer" @click="$router.push('/clients/' + c.id)">
+          <tr v-for="c in filtres" :key="c.id" :style="{ cursor: 'pointer', opacity: c.actif === false ? 0.55 : 1 }" @click="$router.push('/clients/' + c.id)">
             <td class="discret">{{ c.code }}</td><td><b>{{ c.nom }}</b><div class="petit discret">{{ [c.ville, c.telephone].filter(Boolean).join(' · ') }}</div></td>
             <td>{{ TYPES[c.type] }}</td><td class="d nb">{{ c.nb_projets }}</td><td class="d nb">{{ c.chantiers_actifs }}</td>
             <template v-if="montants"><td class="d nb">{{ dhs(c.compte?.facture) }}</td>
