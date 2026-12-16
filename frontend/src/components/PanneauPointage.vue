@@ -56,6 +56,36 @@
         </form>
       </details>
 
+      <details v-if="peutSaisir" class="repli" @toggle="(e) => e.target.open && chargerOuvriers()">
+        <summary>Gérer les ouvriers {{ d.equipes?.length > 1 ? 'de ' + nomEquipe : 'du chantier' }}</summary>
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 12px">
+          <div v-if="!gestion.liste.length" class="discret petit">Aucun ouvrier.</div>
+          <div v-for="o in gestion.liste" :key="o.id" class="fiche-ouvrier" :class="{ retire: !o.actif }">
+            <form v-if="gestion.edition === o.id" class="formulaire" @submit.prevent="enregistrerOuvrier(o)">
+              <label class="champ">Nom<input v-model="gestion.f.nom" required maxlength="120"></label>
+              <label class="champ">Métier<input v-model="gestion.f.metier" list="metiers" maxlength="60"></label>
+              <label class="champ">Téléphone<input v-model="gestion.f.telephone" type="tel"></label>
+              <label v-if="voitMontants" class="champ">Tarif par jour (Dhs)<input v-model="gestion.f.tarif_jour" type="number" min="0" step="5"></label>
+              <label v-if="voitMontants && d.regle === 'heure'" class="champ">Tarif par heure (Dhs)<input v-model="gestion.f.tarif_heure" type="number" min="0" step="1"></label>
+              <div class="large pied-fenetre"><button type="button" class="btn" @click="gestion.edition = null">Annuler</button><button class="btn noir">Enregistrer</button></div>
+            </form>
+            <div v-else class="entre" style="gap: 10px; flex-wrap: wrap">
+              <div style="min-width: 0"><b>{{ o.nom }}</b> <span v-if="!o.actif" class="pastille">retiré</span><br>
+                <span class="discret petit">{{ o.metier || '—' }}<template v-if="o.telephone"> · {{ o.telephone }}</template>
+                  <template v-if="voitMontants"> · {{ dhs(d.regle === 'heure' ? o.tarif_heure : o.tarif_jour) }}/{{ d.regle === 'heure' ? 'h' : 'j' }}</template>
+                  · {{ o.nb_pointages ? o.nb_pointages + ' jour(s) pointé(s)' : 'jamais pointé' }}</span></div>
+              <div class="ligne" style="gap: 6px">
+                <button type="button" class="btn petit" @click="editer(o)">Modifier</button>
+                <button v-if="o.actif" type="button" class="btn petit" @click="basculer(o, false)">Retirer</button>
+                <button v-else type="button" class="btn petit" @click="basculer(o, true)">Réactiver</button>
+                <button v-if="!o.nb_pointages" type="button" class="btn petit danger" @click="supprimer(o)">Supprimer</button>
+              </div>
+            </div>
+          </div>
+          <div class="discret petit">« Retirer » enlève l'ouvrier du pointage en gardant ses jours et sa paie. « Supprimer » n'existe que pour un ouvrier jamais pointé (doublon, erreur de saisie).</div>
+        </div>
+      </details>
+
       <div v-if="voitMontants && !d.equipe_interne" class="discret petit">Les ouvriers de {{ nomEquipe }} sont suivis en présence ; l'équipe est payée sur ses situations et factures, pas par la paie SOFAP.</div>
       <details v-if="voitMontants && d.equipe_interne" class="repli" @toggle="(e) => e.target.open && chargerPaie()">
         <summary>Paie de la période</summary>
@@ -108,6 +138,7 @@ const METIERS = ['Maçon', 'Ferrailleur', 'Coffreur', 'Manœuvre', 'Conducteur d
 const jour = ref(aujourdhui()), d = ref(null), lignes = ref([]), envoi = ref(false), erreur = ref(''), equipe = ref(props.equipeInitiale || '');
 const nomEquipe = computed(() => d.value?.equipes?.find((e) => e.id === d.value.equipe)?.nom || 'l\'équipe');
 const nouvel = reactive({ nom: '', metier: '', telephone: '', tarif: '' });
+const gestion = reactive({ liste: [], edition: null, f: {} });
 const paie = reactive({ debut: '', fin: '', calc: null, avances: {} });
 const voitMontants = computed(() => can('pointage', 'montants'));
 const peutSaisir = computed(() => can('pointage', 'ajouter'));
@@ -168,8 +199,33 @@ async function ajouterOuvrier() {
     const corps = { nom: nouvel.nom, metier: nouvel.metier, telephone: nouvel.telephone, equipe_id: equipe.value };
     if (voitMontants.value && nouvel.tarif !== '') corps[d.value.regle === 'heure' ? 'tarif_heure' : 'tarif_jour'] = nouvel.tarif;
     await api.post(`/chantiers/${props.chantierId}/ouvriers`, corps);
-    Object.assign(nouvel, { nom: '', metier: '', telephone: '', tarif: '' }); toast('Ouvrier ajouté'); await charger();
+    Object.assign(nouvel, { nom: '', metier: '', telephone: '', tarif: '' }); toast('Ouvrier ajouté'); await charger(); if (gestion.liste.length) await chargerOuvriers();
   } catch (e) { erreur.value = e.message; }
+}
+async function chargerOuvriers() {
+  try { gestion.liste = await api.get(`/chantiers/${props.chantierId}/ouvriers` + qs({ tous: '1', equipe: equipe.value })); } catch (e) { erreur.value = e.message; }
+}
+function editer(o) {
+  gestion.edition = o.id;
+  gestion.f = { nom: o.nom, metier: o.metier || '', telephone: o.telephone || '', tarif_jour: o.tarif_jour ?? '', tarif_heure: o.tarif_heure ?? '' };
+}
+async function enregistrerOuvrier(o) {
+  try {
+    const corps = { nom: gestion.f.nom, metier: gestion.f.metier, telephone: gestion.f.telephone };
+    if (voitMontants.value) { corps.tarif_jour = gestion.f.tarif_jour; if (d.value.regle === 'heure') corps.tarif_heure = gestion.f.tarif_heure; }
+    await api.put(`/ouvriers/${o.id}`, corps);
+    gestion.edition = null; toast('Ouvrier modifié'); await Promise.all([chargerOuvriers(), charger()]);
+  } catch (e) { erreur.value = e.message; }
+}
+async function basculer(o, actif) {
+  if (!actif && !(await confirmDialog(`Retirer ${o.nom} du chantier ?\nIl n'apparaîtra plus au pointage ; ses jours déjà pointés et sa paie sont conservés. Vous pourrez le réactiver.`, 'Retirer'))) return;
+  try { await api.put(`/ouvriers/${o.id}`, { actif }); toast(actif ? 'Ouvrier réactivé' : 'Ouvrier retiré'); await Promise.all([chargerOuvriers(), charger()]); }
+  catch (e) { erreur.value = e.message; }
+}
+async function supprimer(o) {
+  if (!(await confirmDialog(`Supprimer définitivement ${o.nom} ?`, 'Supprimer'))) return;
+  try { await api.del(`/ouvriers/${o.id}`); toast('Ouvrier supprimé'); await Promise.all([chargerOuvriers(), charger()]); }
+  catch (e) { erreur.value = e.message; }
 }
 async function chargerPaie() {
   if (!paie.debut || !paie.fin) return;
@@ -186,10 +242,12 @@ async function cloturer() {
 }
 onMounted(charger);
 watch(jour, charger);
-watch(equipe, (v, avant) => { if (avant && v !== avant) charger(); });
+watch(equipe, (v, avant) => { if (avant && v !== avant) { charger(); gestion.edition = null; if (gestion.liste.length) chargerOuvriers(); } });
 </script>
 
 <style scoped>
+.fiche-ouvrier { padding: 10px 12px; border: 1px solid var(--trait); border-radius: 12px; }
+.fiche-ouvrier.retire { background: var(--fond); color: var(--texte-2); }
 .liste-ouvriers { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
 .ouvrier { display: flex; gap: 8px; align-items: center; }
 .bouton-ouvrier { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 8px 12px; border-radius: 14px; border: 1.5px solid var(--or-2); background: var(--carte); cursor: pointer; font: inherit; color: inherit; }

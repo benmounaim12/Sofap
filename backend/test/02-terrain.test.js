@@ -110,3 +110,23 @@ test('échéances : création, retard sur le mur, droits', async () => {
   assert.ok(vuesChef.every((e) => e.chantier_id === ids.jnane && e.montant === undefined));
   assert.equal((await i.del(`/api/echeances/${r.body.id}`)).status, 200);
 });
+
+test('gestion des ouvriers : modifier, retirer, réactiver, supprimer seulement si jamais pointé', async () => {
+  const i = await login('ibrahim');
+  const nouveau = (await i.post(`/api/chantiers/${ids.jnane}/ouvriers`, { nom: 'Doublon Test', metier: 'Maçon', tarif_jour: 150 })).body;
+  assert.equal((await i.put(`/api/ouvriers/${nouveau.id}`, { nom: 'Ouvrier Renommé', tarif_jour: 180 })).status, 200);
+  let liste = (await i.get(`/api/chantiers/${ids.jnane}/ouvriers?tous=1`)).body;
+  const o = liste.find((x) => x.id === nouveau.id);
+  assert.equal(o.nom, 'Ouvrier Renommé'); assert.equal(Number(o.tarif_jour), 180); assert.equal(o.nb_pointages, 0);
+  // retiré : absent du pointage, toujours listé avec tous=1, puis réactivé
+  await i.put(`/api/ouvriers/${nouveau.id}`, { actif: false });
+  assert.ok(!(await i.get(`/api/chantiers/${ids.jnane}/pointage`)).body.ouvriers.some((x) => x.id === nouveau.id));
+  assert.ok((await i.get(`/api/chantiers/${ids.jnane}/ouvriers?tous=1`)).body.some((x) => x.id === nouveau.id && !x.actif));
+  await i.put(`/api/ouvriers/${nouveau.id}`, { actif: true });
+  // un ouvrier déjà pointé ne se supprime pas
+  liste = (await i.get(`/api/chantiers/${ids.jnane}/ouvriers`)).body;
+  const pointe = liste.find((x) => x.nb_pointages > 0);
+  assert.equal((await i.del(`/api/ouvriers/${pointe.id}`)).status, 400);
+  assert.equal((await i.del(`/api/ouvriers/${nouveau.id}`)).status, 200);
+  assert.ok(!(await i.get(`/api/chantiers/${ids.jnane}/ouvriers?tous=1`)).body.some((x) => x.id === nouveau.id));
+});

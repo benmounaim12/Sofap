@@ -25,7 +25,8 @@ function vueOuvrier(ctx, o) {
 terrainRouter.get('/chantiers/:id/ouvriers', need('pointage', 'voir'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
   const equipe = req.ctx.equipeRestreinte || (req.query.equipe ? await equipeDemandee(req.ctx, req.query.equipe, c.id) : null);
-  const rows = (await q(`SELECT o.*, e.nom AS equipe_nom FROM ouvriers o JOIN equipes e ON e.id = o.equipe_id
+  const rows = (await q(`SELECT o.*, e.nom AS equipe_nom,
+      (SELECT count(*)::int FROM pointage_lignes pl WHERE pl.ouvrier_id = o.id) AS nb_pointages FROM ouvriers o JOIN equipes e ON e.id = o.equipe_id
     WHERE o.chantier_id = $1 AND (o.actif OR $2) AND ($3::uuid IS NULL OR o.equipe_id = $3) ORDER BY o.actif DESC, e.interne DESC, o.metier NULLS LAST, o.nom`, [c.id, req.query.tous === '1', equipe])).rows;
   res.json(rows.map((o) => vueOuvrier(req.ctx, o)));
 }));
@@ -62,6 +63,20 @@ terrainRouter.put('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (req,
     [avant.id, o.nom, o.telephone, o.metier, o.tarif_jour, o.tarif_heure, o.actif, chantierId]);
   if (Number(avant.tarif_jour) !== o.tarif_jour || Number(avant.tarif_heure) !== o.tarif_heure)
     await journaliser(req.ctx, { action: 'modification', entite: 'ouvrier', entiteId: avant.id, libelle: `Tarif de ${o.nom} : ${dhs(avant.tarif_jour)} → ${dhs(o.tarif_jour)} par jour` });
+  if (avant.actif !== o.actif)
+    await journaliser(req.ctx, { action: 'modification', entite: 'ouvrier', entiteId: avant.id, libelle: `Ouvrier ${o.nom} ${o.actif ? 'réactivé' : 'retiré du chantier'}` });
+  res.json({ ok: true });
+}));
+// Suppression définitive : seulement pour un ouvrier jamais pointé (saisie en double, erreur de nom…).
+// Un ouvrier déjà pointé est « retiré » (actif = false) : son historique de pointage et de paie reste intact.
+terrainRouter.delete('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const avant = (await q('SELECT * FROM ouvriers WHERE id = $1', [req.params.id])).rows[0];
+  if (!avant || !voitChantier(req.ctx, avant.chantier_id) || (req.ctx.equipeRestreinte && avant.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
+  const n = (await q(`SELECT (SELECT count(*) FROM pointage_lignes WHERE ouvrier_id = $1) + (SELECT count(*) FROM paie_lignes WHERE ouvrier_id = $1) AS n`, [avant.id])).rows[0].n;
+  if (Number(n) > 0) throw bad(`${avant.nom} a déjà été pointé : retirez-le du chantier plutôt que de le supprimer, pour garder son historique.`);
+  await q('DELETE FROM ouvriers WHERE id = $1', [avant.id]);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'ouvrier', entiteId: avant.id, libelle: `Ouvrier ${avant.nom} supprimé` });
   res.json({ ok: true });
 }));
 
