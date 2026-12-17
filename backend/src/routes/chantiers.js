@@ -144,6 +144,18 @@ chantiersRouter.post('/chantiers', need('chantiers', 'ajouter'), wrap(async (req
       ['CH-' + String(n).padStart(2, '0'), ...COLS.map((k) => c[k])])).rows[0];
     if (c.chef_id) await cl.query('INSERT INTO chantier_acces (chantier_id, utilisateur_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [r.id, c.chef_id]);
     await cl.query('INSERT INTO chantier_equipes (chantier_id, equipe_id) SELECT $1, id FROM equipes WHERE interne ON CONFLICT DO NOTHING', [r.id]);
+    // Budget saisi dès la création : montant par poste (postes par défaut) et postes ajoutés
+    const postes = Array.isArray(req.body?.postes) && can(req.ctx, 'budget', 'montants') ? req.body.postes : [];
+    for (const p of postes) {
+      const montant = money(p.montant_ht ?? 0);
+      if (!Number.isFinite(montant) || montant < 0) throw bad('Montant de budget invalide.');
+      if (p.code) await cl.query('UPDATE postes_budget SET montant_ht = $3 WHERE chantier_id = $1 AND code = $2', [r.id, String(p.code).slice(0, 40), montant]);
+      else if (str(p.libelle, 80)) await cl.query(`INSERT INTO postes_budget (chantier_id, code, libelle, montant_ht, ordre) VALUES ($1,$2,$3,$4,50)`, [r.id, 'p_' + Math.random().toString(36).slice(2, 8), str(p.libelle, 80), montant]);
+    }
+    if (postes.length) {
+      const total = (await cl.query('SELECT COALESCE(sum(montant_ht), 0)::float AS t FROM postes_budget WHERE chantier_id = $1', [r.id])).rows[0].t;
+      if (total > 0) await cl.query('UPDATE chantiers SET budget_ht = $2 WHERE id = $1', [r.id, total]);
+    }
     return r.id;
   });
   await journaliser(req.ctx, { action: 'creation', entite: 'chantier', entiteId: id, libelle: `Création du chantier ${c.nom}` });

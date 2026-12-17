@@ -6,6 +6,7 @@ import { need, can, chantierAccessible, filtreChantiers, voitChantier, equipeDem
 import { upload, supprimerFichiers, nomFichier } from '../uploads.js';
 import { publier, majResume } from '../fil.js';
 import { journaliser, dhs, jj } from '../audit.js';
+import { posteDuChantier } from './achats.js';
 
 export const terrainRouter = Router();
 const aujourdhui = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
@@ -463,8 +464,9 @@ terrainRouter.post('/chantiers/:id/gasoil', need('gasoil', 'ajouter'), avecFichi
     const equipe = await equipeDemandee(req.ctx, b.equipe_id, c.id);
     const eq = (await q('SELECT nom, interne FROM equipes WHERE id = $1', [equipe])).rows[0];
     const r = await tx(async (cl) => {
-      const bon = (await cl.query(`INSERT INTO bons_gasoil (chantier_id, jour, engin, litres, prix_litre, montant, compteur, station, auteur_id, equipe_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-        [c.id, jour, engin, litres, prix, montant, str(b.compteur, 40), str(b.station, 80), req.ctx.id, equipe])).rows[0];
+      const posteId = await posteDuChantier(cl, b.poste_id, c.id, 'gasoil');
+      const bon = (await cl.query(`INSERT INTO bons_gasoil (chantier_id, jour, engin, litres, prix_litre, montant, compteur, station, auteur_id, equipe_id, poste_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
+        [c.id, jour, engin, litres, prix, montant, str(b.compteur, 40), str(b.station, 80), req.ctx.id, equipe, posteId])).rows[0];
       const mid = await publier(cl, { chantierId: c.id, salon: 'gasoil', auteurId: req.ctx.id, texte: str(b.note, 500), objetType: 'gasoil', objetId: bon.id,
         resume: { jour, engin, litres, montant, compteur: bon.compteur, station: bon.station, equipe: eq.interne ? undefined : eq.nom }, fichiers: files, equipeId: equipe });
       await cl.query('UPDATE bons_gasoil SET message_id = $2 WHERE id = $1', [bon.id, mid]);

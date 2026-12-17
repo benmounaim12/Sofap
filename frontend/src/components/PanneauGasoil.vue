@@ -10,6 +10,7 @@
       <label v-if="can('gasoil', 'montants')" class="champ">Montant TTC (Dhs)<input v-model="f.montant" type="number" min="0" step="0.01" inputmode="decimal"></label>
       <label class="champ">Compteur (heures ou km)<input v-model="f.compteur" maxlength="40" placeholder="ex. 4 812 h"></label>
       <label class="champ">Station<input v-model="f.station" maxlength="80"></label>
+      <label v-if="postes.length" class="champ">Poste du budget<select v-model="f.poste_id"><option v-for="p in postes" :key="p.id" :value="p.id">{{ p.libelle }}</option></select></label>
       <label class="champ large">Photo du bon ou du ticket
         <input type="file" accept="image/*,application/pdf" capture="environment" style="padding-top: 10px" @change="(e) => (photo = e.target.files[0] || null)"></label>
       <div v-if="erreur" class="alerte large">{{ erreur }}</div>
@@ -43,10 +44,17 @@ import Icone from './Icone.vue';
 const props = defineProps({ chantierId: String, ouvrir: Boolean });
 const emit = defineEmits(['change']);
 const d = ref(null), ouvert = ref(props.ouvrir), envoi = ref(false), erreur = ref(''), photo = ref(null);
-const f = reactive({ engin: '', jour: aujourdhui(), litres: '', montant: '', compteur: '', station: '', equipe_id: '' });
+const f = reactive({ engin: '', jour: aujourdhui(), litres: '', montant: '', compteur: '', station: '', equipe_id: '', poste_id: '' });
+// Poste du budget : « Gasoil et engins » par défaut, modifiable à chaque bon
+const postes = ref([]);
+async function chargerPostes() {
+  postes.value = (await api.get(`/chantiers/${props.chantierId}/postes`).catch(() => [])).filter((p) => !['main_oeuvre', 'depot'].includes(p.code));
+  if (!f.poste_id) f.poste_id = postes.value.find((p) => p.code === 'gasoil')?.id || '';
+}
 async function charger() {
   d.value = await api.get(`/chantiers/${props.chantierId}/gasoil`).catch(() => null);
   if (d.value && !f.equipe_id) f.equipe_id = d.value.equipes?.[0]?.id || '';
+  if (!postes.value.length) await chargerPostes();
 }
 async function envoyer() {
   erreur.value = ''; envoi.value = true;
@@ -55,7 +63,7 @@ async function envoyer() {
   if (photo.value) { const p = await compresser(photo.value); fd.append('fichiers', p, p.name); }
   try {
     await api.envoyer(`/chantiers/${props.chantierId}/gasoil`, fd);
-    Object.assign(f, { engin: '', litres: '', montant: '', compteur: '', station: '', jour: aujourdhui(), equipe_id: f.equipe_id }); photo.value = null; ouvert.value = false;
+    Object.assign(f, { engin: '', litres: '', montant: '', compteur: '', station: '', jour: aujourdhui(), equipe_id: f.equipe_id, poste_id: f.poste_id }); photo.value = null; ouvert.value = false;
     toast('Bon de gasoil enregistré'); await charger(); emit('change');
   } catch (e) { erreur.value = e.message; } finally { envoi.value = false; }
 }

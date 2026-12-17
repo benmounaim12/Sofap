@@ -274,6 +274,19 @@ achatsRouter.post('/factures/:id/relire', need('factures', 'ajouter'), wrap(asyn
 }));
 
 // ============================ Budget par poste ============================
+// Poste du budget choisi à la saisie : doit appartenir au chantier ; à défaut, le poste du code indiqué (gasoil, dépôt…)
+export async function posteDuChantier(cl, posteId, chantierId, codeDefaut) {
+  if (posteId) {
+    if (!isUuid(posteId) || !(await cl.query('SELECT 1 FROM postes_budget WHERE id = $1 AND chantier_id = $2', [posteId, chantierId])).rowCount) throw bad('Ce poste n\'appartient pas au chantier.');
+    return posteId;
+  }
+  return (await cl.query('SELECT id FROM postes_budget WHERE chantier_id = $1 AND code = $2', [chantierId, codeDefaut])).rows[0]?.id ?? null;
+}
+// Postes d'un chantier, pour les listes de choix des saisies
+achatsRouter.get('/chantiers/:id/postes', wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  res.json((await q('SELECT id, code, libelle FROM postes_budget WHERE chantier_id = $1 ORDER BY ordre, libelle', [c.id])).rows);
+}));
 achatsRouter.get('/chantiers/:id/budget', need('budget', 'voir'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
   const postes = (await q(`SELECT pb.*, COALESCE((SELECT sum(v.montant_ht) FROM v_depenses_chantier v WHERE v.chantier_id = pb.chantier_id AND v.poste = pb.code), 0)::float AS depense
@@ -309,6 +322,28 @@ achatsRouter.put('/chantiers/:id/budget', need('budget', 'ajouter'), wrap(async 
   res.json({ ok: true });
 }));
 
+// Postes proposés à chaque nouveau chantier (Paramètres)
+achatsRouter.get('/postes-modele', need('budget', 'voir'), wrap(async (req, res) => {
+  res.json((await q('SELECT * FROM postes_modele WHERE actif OR $1 ORDER BY actif DESC, ordre, libelle', [req.query.tous === '1'])).rows);
+}));
+achatsRouter.post('/postes-modele', need('parametres', 'modifier'), wrap(async (req, res) => {
+  const libelle = str(req.body?.libelle, 80); if (!libelle) throw bad('Indiquez le nom du poste.');
+  const code = 'p_' + Math.random().toString(36).slice(2, 8);
+  await q('INSERT INTO postes_modele (code, libelle, ordre) VALUES ($1,$2,(SELECT COALESCE(max(ordre),0)+1 FROM postes_modele))', [code, libelle]);
+  await journaliser(req.ctx, { action: 'creation', entite: 'parametres', libelle: `Poste de budget par défaut « ${libelle} » ajouté` });
+  res.status(201).json({ code });
+}));
+achatsRouter.put('/postes-modele/:code', need('parametres', 'modifier'), wrap(async (req, res) => {
+  const avant = (await q('SELECT * FROM postes_modele WHERE code = $1', [String(req.params.code)])).rows[0]; if (!avant) throw notFound();
+  const libelle = req.body?.libelle !== undefined ? str(req.body.libelle, 80) : avant.libelle; if (!libelle) throw bad('Indiquez le nom du poste.');
+  const actif = req.body?.actif === undefined ? avant.actif : !!req.body.actif;
+  if (!actif && ['main_oeuvre', 'gasoil', 'depot'].includes(avant.code)) throw bad('Ce poste est alimenté automatiquement : il reste sur chaque chantier.');
+  const ordre = Number.isInteger(req.body?.ordre) ? req.body.ordre : avant.ordre;
+  await q('UPDATE postes_modele SET libelle = $2, actif = $3, ordre = $4 WHERE code = $1', [avant.code, libelle, actif, ordre]);
+  await journaliser(req.ctx, { action: 'modification', entite: 'parametres', libelle: `Poste de budget par défaut « ${libelle} » ${actif ? 'modifié' : 'retiré des nouveaux chantiers'}` });
+  res.json({ ok: true });
+}));
+
 // ============================ Dépôt central ============================
 const stockSql = `SELECT a.*, COALESCE((SELECT sum(m.quantite) FROM mouvements_depot m WHERE m.article_id = a.id), 0)::float AS stock FROM articles a`;
 function vueArticle(ctx, a) { if (can(ctx, 'depot', 'montants')) return { ...a, valeur: Math.round(a.stock * a.cmup * 100) / 100 }; const { cmup, ...r } = a; return r; }   // eslint-disable-line no-unused-vars
@@ -322,7 +357,17 @@ achatsRouter.post('/depot/articles', need('depot', 'valider'), wrap(async (req, 
   const designation = str(req.body?.designation, 200); if (!designation) throw bad('Indiquez la désignation.');
   const unite = str(req.body?.unite, 20) || 'u';
   const seuil = Number(req.body?.seuil_alerte || 0); if (!Number.isFinite(seuil) || seuil < 0) throw bad('Seuil invalide.');
-  const r = (await q('INSERT INTO articles (designation, unite, categorie, seuil_alerte) VALUES ($1,$2,$3,$4) RETURNING id', [designation, unite, str(req.body?.categorie, 60), seuil])).rows[0];
+  // Stock de départ (reprise de l'existant) : une entrée « Stock initial » au coût indiqué, qui fixe le coût moyen
+  const qte = req.body?.stock_initial === '' || req.body?.stock_initial == null ? 0 : Number(req.body.stock_initial);
+  const cout = req.body?.cout_unitaire === '' || req.body?.cout_unitaire == null ? 0 : Number(req.body.cout_unitaire);
+  if (!Number.isFinite(qte) || qte < 0) throw bad('Stock initial invalide.');
+  if (!Number.isFinite(cout) || cout < 0) throw bad('Coût unitaire invalide.');
+  const r = await tx(async (cl) => {
+    const a = (await cl.query('INSERT INTO articles (designation, unite, categorie, seuil_alerte, cmup) VALUES ($1,$2,$3,$4,$5) RETURNING id', [designation, unite, str(req.body?.categorie, 60), seuil, qte > 0 ? cout : 0])).rows[0];
+    if (qte > 0) await cl.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, note, auteur_id) VALUES ($1,'entree',$2,$3,'Stock initial',$4)`, [a.id, qte, cout, req.ctx.id]);
+    return a;
+  });
+  await journaliser(req.ctx, { action: 'creation', entite: 'article', entiteId: r.id, libelle: `Article ${designation} créé${qte > 0 ? ` avec un stock initial de ${qte} ${unite}` : ''}` });
   res.status(201).json({ id: r.id });
 }));
 achatsRouter.delete('/depot/articles/:id', need('depot', 'valider'), wrap(async (req, res) => {
@@ -386,7 +431,8 @@ achatsRouter.post('/chantiers/:id/demandes', need('depot', 'ajouter'), wrap(asyn
   const arts = new Map((await q('SELECT id, designation, unite FROM articles WHERE id = ANY($1) AND actif', [[...vus]])).rows.map((a) => [a.id, a]));
   if (arts.size !== vus.size) throw bad('Article inconnu.');
   const id = await tx(async (cl) => {
-    const d = (await cl.query('INSERT INTO demandes_materiel (chantier_id, note, auteur_id) VALUES ($1,$2,$3) RETURNING id', [c.id, str(req.body?.note, 500), req.ctx.id])).rows[0];
+    const posteId = await posteDuChantier(cl, req.body?.poste_id, c.id, 'depot');
+    const d = (await cl.query('INSERT INTO demandes_materiel (chantier_id, note, auteur_id, poste_id) VALUES ($1,$2,$3,$4) RETURNING id', [c.id, str(req.body?.note, 500), req.ctx.id, posteId])).rows[0];
     for (const l of lignes) await cl.query('INSERT INTO demande_lignes (demande_id, article_id, quantite) VALUES ($1,$2,$3)', [d.id, l.article_id, Number(l.quantite)]);
     const mid = await publier(cl, { chantierId: c.id, salon: 'budget', auteurId: req.ctx.id, texte: str(req.body?.note, 500), objetType: 'mouvement', objetId: d.id,
       resume: { libelle: 'Demande de matériel au dépôt', lignes: lignes.map((l) => ({ article: arts.get(l.article_id).designation, unite: arts.get(l.article_id).unite, quantite: Number(l.quantite) })) } });
@@ -410,8 +456,8 @@ achatsRouter.post('/depot/demandes/:id/livrer', need('depot', 'valider'), wrap(a
       if (!qte) { await cl.query('UPDATE demande_lignes SET quantite_livree = 0 WHERE demande_id = $1 AND article_id = $2', [d.id, l.article_id]); continue; }
       const stock = Number((await cl.query('SELECT COALESCE(sum(quantite), 0) AS s FROM mouvements_depot WHERE article_id = $1', [l.article_id])).rows[0].s);
       if (qte > stock + 1e-9) throw bad(`Stock insuffisant pour « ${l.designation} » : ${stock} ${l.unite} au dépôt.`);
-      await cl.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, chantier_id, demande_id, auteur_id) VALUES ($1,'sortie',$2,$3,$4,$5,$6)`,
-        [l.article_id, -qte, l.cmup, d.chantier_id, d.id, req.ctx.id]);
+      await cl.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, chantier_id, demande_id, auteur_id, poste_id) VALUES ($1,'sortie',$2,$3,$4,$5,$6,$7)`,
+        [l.article_id, -qte, l.cmup, d.chantier_id, d.id, req.ctx.id, d.poste_id]);
       await cl.query('UPDATE demande_lignes SET quantite_livree = $3 WHERE demande_id = $1 AND article_id = $2', [d.id, l.article_id, qte]);
       valeur += qte * Number(l.cmup); resume.push({ article: l.designation, unite: l.unite, quantite: qte });
     }

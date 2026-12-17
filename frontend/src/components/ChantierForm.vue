@@ -14,13 +14,26 @@
         <label class="champ">Chef de chantier<select v-model="f.chef_id"><option value="">—</option><option v-for="u in utilisateurs" :key="u.id" :value="u.id">{{ u.nom }} ({{ u.role }})</option></select></label>
         <template v-if="can('budget', 'montants')">
           <label class="champ">Montant du marché HT (Dhs)<input v-model="f.montant_marche_ht" type="number" min="0" step="0.01" inputmode="decimal"></label>
-          <label class="champ">Budget de dépenses HT (Dhs)<input v-model="f.budget_ht" type="number" min="0" step="0.01" inputmode="decimal"></label>
+          <label class="champ">Budget de dépenses HT (Dhs)<input v-model="f.budget_ht" type="number" min="0" step="0.01" inputmode="decimal" :disabled="!c.id && totalPostes > 0">
+            <span v-if="!c.id && totalPostes > 0" class="petit discret">Total des postes ci-dessous</span></label>
         </template>
         <label class="champ">Début<input v-model="f.date_debut" type="date"></label>
         <label class="champ">Fin prévue<input v-model="f.date_fin_prevue" type="date"></label>
         <label class="champ">Statut<select v-model="f.statut"><option v-for="(l, k) in STATUTS" :key="k" :value="k">{{ l }}</option></select></label>
         <label class="champ">Avancement (%)<input v-model.number="f.avancement" type="number" min="0" max="100" step="1"></label>
       </div>
+      <template v-if="!c.id && can('budget', 'montants') && postes.length">
+        <div class="etiquette">Budget par poste <span class="discret" style="text-transform: none; letter-spacing: 0">— facultatif, modifiable ensuite dans « Budget et stock »</span></div>
+        <div class="postes-creation">
+          <div v-for="(p, i) in postes" :key="p.code || i" class="ligne" style="gap: 8px">
+            <input v-if="!p.code" v-model="p.libelle" placeholder="Nouveau poste" maxlength="80" class="saisie" style="flex: 1" aria-label="Nom du poste">
+            <span v-else style="flex: 1">{{ p.libelle }}</span>
+            <input v-model.number="p.montant_ht" type="number" min="0" step="1000" class="saisie" style="width: 160px; text-align: right" :aria-label="'Budget ' + (p.libelle || 'poste')">
+          </div>
+          <div class="entre"><button type="button" class="btn lien petit" @click="postes.push({ libelle: '', montant_ht: '' })">+ Ajouter un poste</button>
+            <span class="petit">Total : <b>{{ totalPostes.toLocaleString('fr-FR') }} Dhs HT</b></span></div>
+        </div>
+      </template>
       <div class="etiquette">Règles propres à ce chantier</div>
       <div class="formulaire">
         <label class="champ">Pointage<select v-model="f.regle_pointage"><option v-for="(l, k) in REGLES" :key="k" :value="k">{{ l }}</option></select></label>
@@ -37,7 +50,7 @@
   </div>
 </template>
 <script setup>
-import { reactive, ref, onMounted } from 'vue';
+import { reactive, ref, computed, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { api } from '../api.js';
 import { can, confirmDialog, state, toast } from '../store.js';
@@ -54,12 +67,20 @@ const f = reactive({ nom: c.nom || '', maitre_ouvrage: c.maitre_ouvrage || '', v
   retenue_garantie_pct: Number(c.retenue_garantie_pct ?? 7), projet_id: c.projet_id || props.projetId || '' });
 const projets = ref([]);
 const utilisateurs = ref([]), erreur = ref(''), envoi = ref(false);
-onMounted(async () => { utilisateurs.value = await api.get('/utilisateurs/options').catch(() => []); projets.value = await api.get('/projets').catch(() => []); });
+// Création : budget saisi poste par poste (postes par défaut réglés en Paramètres)
+const postes = ref([]);
+const totalPostes = computed(() => postes.value.reduce((t, p) => t + (Number(p.montant_ht) || 0), 0));
+watch(totalPostes, (t) => { if (!c.id && t > 0) f.budget_ht = t; });
+onMounted(async () => {
+  utilisateurs.value = await api.get('/utilisateurs/options').catch(() => []); projets.value = await api.get('/projets').catch(() => []);
+  if (!c.id && can('budget', 'montants')) postes.value = (await api.get('/postes-modele').catch(() => [])).map((p) => ({ code: p.code, libelle: p.libelle, montant_ht: '' }));
+});
 
 async function enregistrer() {
   erreur.value = ''; envoi.value = true;
   const corps = { ...f };
   if (!can('budget', 'montants')) { delete corps.montant_marche_ht; delete corps.budget_ht; }
+  else if (!c.id) corps.postes = postes.value.filter((p) => Number(p.montant_ht) > 0 || (!p.code && p.libelle)).map((p) => ({ code: p.code, libelle: p.libelle, montant_ht: Number(p.montant_ht) || 0 }));
   try {
     if (c.id) { await api.put(`/chantiers/${c.id}`, corps); emit('ok', c.id); }
     else { const r = await api.post('/chantiers', corps); emit('ok', r.id); }
@@ -72,3 +93,7 @@ async function supprimer() {
   catch (e) { erreur.value = e.message; }
 }
 </script>
+<style scoped>
+.postes-creation { display: flex; flex-direction: column; gap: 6px; }
+.saisie { height: 38px; border: 1px solid var(--trait-fort); border-radius: 8px; padding: 0 10px; }
+</style>

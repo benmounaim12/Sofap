@@ -74,6 +74,7 @@
           <button v-if="demande.lignes.length > 1" type="button" class="btn rond" aria-label="Retirer" @click="demande.lignes.splice(i, 1)"><Icone nom="fermer" /></button>
         </div>
         <button type="button" class="btn lien" style="align-self: flex-start" @click="demande.lignes.push({ article_id: '', quantite: null })">+ Autre article</button>
+        <label v-if="postesDemande.length" class="champ">Poste du budget<select v-model="demande.poste_id"><option v-for="p in postesDemande" :key="p.id" :value="p.id">{{ p.libelle }}</option></select></label>
         <label class="champ">Note<input v-model="demande.note" maxlength="500" placeholder="ex. pour le coffrage du bloc C"></label>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
         <div class="pied-fenetre"><button type="button" class="btn" @click="demande = null">Annuler</button><button class="btn noir">Envoyer la demande</button></div>
@@ -88,6 +89,11 @@
           <label class="champ">Unité<input v-model="article.unite" required maxlength="20" placeholder="sac, barre, m³, u…"></label>
           <label class="champ">Catégorie<input v-model="article.categorie" maxlength="60"></label>
           <label class="champ">Seuil d'alerte<input v-model.number="article.seuil_alerte" type="number" min="0" step="any"></label>
+          <template v-if="!article.id">
+            <label class="champ">Stock initial<input v-model="article.stock_initial" type="number" min="0" step="any" placeholder="0"></label>
+            <label class="champ">Coût unitaire HT (Dhs)<input v-model="article.cout_unitaire" type="number" min="0" step="any" placeholder="0"></label>
+            <div class="large discret petit">Pour reprendre le stock existant du dépôt : la quantité entre en « Stock initial » à ce coût, qui sert ensuite de coût moyen.</div>
+          </template>
         </div>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
         <div class="pied-fenetre"><button v-if="article.id" type="button" class="btn danger" style="margin-right: auto" @click="supprimerArticle">Supprimer</button><button type="button" class="btn" @click="article = null">Annuler</button><button class="btn noir">Enregistrer</button></div>
@@ -128,10 +134,16 @@ async function charger() {
   for (const d of demandes.value) if (d.statut === 'demandee') livraisons[d.id] = Object.fromEntries(d.lignes.map((l) => [l.article_id, Math.min(l.quantite, Math.max(0, l.stock))]));
   if (onglet.value === 'mouvements') mouvements.value = await api.get('/depot/mouvements').catch(() => []);
 }
+// Poste du budget de la demande : « Matériel sorti du dépôt » par défaut
+const postesDemande = ref([]);
+watch(() => demande.value?.chantier, async (id) => {
+  postesDemande.value = id ? (await api.get(`/chantiers/${id}/postes`).catch(() => [])).filter((p) => !['main_oeuvre', 'gasoil'].includes(p.code)) : [];
+  if (demande.value) demande.value.poste_id = postesDemande.value.find((p) => p.code === 'depot')?.id || '';
+});
 function ouvrirDemande(chantier) { erreur.value = ''; demande.value = { chantier: chantier || state.me.chantiers.find((c) => c.statut === 'en_cours')?.id || state.me.chantiers[0]?.id, lignes: [{ article_id: '', quantite: null }], note: '' }; }
 async function envoyerDemande() {
   erreur.value = '';
-  try { await api.post(`/chantiers/${demande.value.chantier}/demandes`, { lignes: demande.value.lignes, note: demande.value.note }); demande.value = null; toast('Demande envoyée au dépôt'); onglet.value = 'demandes'; await charger(); }
+  try { await api.post(`/chantiers/${demande.value.chantier}/demandes`, { lignes: demande.value.lignes, note: demande.value.note, poste_id: demande.value.poste_id || undefined }); demande.value = null; toast('Demande envoyée au dépôt'); onglet.value = 'demandes'; await charger(); }
   catch (e) { erreur.value = e.message; }
 }
 async function livrer(d) {
