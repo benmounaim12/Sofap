@@ -52,8 +52,7 @@
           <label class="champ">Nom<input v-model="nouvel.nom" required maxlength="120"></label>
           <label class="champ">Prénom<input v-model="nouvel.prenom" maxlength="80"></label>
           <label class="champ">N° de CIN<input v-model="nouvel.cin" maxlength="20" placeholder="AB123456"></label>
-          <label class="champ">Rôle / métier<input v-model="nouvel.metier" list="metiers" maxlength="60" placeholder="Maçon, ferrailleur…"></label>
-          <datalist id="metiers"><option v-for="m in METIERS" :key="m" :value="m" /></datalist>
+          <ChampMetier v-model="nouvel.metier" />
           <label class="champ">Téléphone<input v-model="nouvel.telephone" type="tel"></label>
           <label class="champ">Type de paie<select v-model="nouvel.type_paie_id"><option v-for="t in typesPaie" :key="t.id" :value="t.id">{{ t.libelle }}</option></select></label>
           <label v-if="voitMontants" class="champ">{{ LIB_MONTANT[baseNouvel] }}<input v-model="nouvel.tarif" type="number" min="0" step="5"></label>
@@ -134,12 +133,12 @@ import { can, toast, confirmDialog } from '../store.js';
 import { dhs, jj, nombre, aujourdhui, REGLES, PAIES } from '../utils.js';
 import Icone from './Icone.vue';
 import OuvrierFiche from './OuvrierFiche.vue';
+import ChampMetier from './ChampMetier.vue';
 
 const props = defineProps({ chantierId: String, equipeInitiale: String });
 const emit = defineEmits(['change']);
 const ETATS = { present: 'Présent', demi: 'Demi', absent: 'Absent' };
 const SUIVANT = { present: 'demi', demi: 'absent', absent: 'present' };
-const METIERS = ['Maçon', 'Ferrailleur', 'Coffreur', 'Manœuvre', 'Conducteur d\'engin', 'Électricien', 'Plombier', 'Carreleur', 'Peintre', 'Menuisier', 'Gardien'];
 const jour = ref(aujourdhui()), d = ref(null), lignes = ref([]), envoi = ref(false), erreur = ref(''), equipe = ref(props.equipeInitiale || '');
 const nomEquipe = computed(() => d.value?.equipes?.find((e) => e.id === d.value.equipe)?.nom || 'l\'équipe');
 const nouvel = reactive({ nom: '', prenom: '', cin: '', metier: '', telephone: '', tarif: '', type_paie_id: '' });

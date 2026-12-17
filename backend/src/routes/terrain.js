@@ -179,6 +179,35 @@ terrainRouter.delete('/avances/:id', need('pointage', 'montants'), wrap(async (r
   res.json({ ok: true });
 }));
 
+// ---------------- Rôles des ouvriers (Paramètres) ----------------
+terrainRouter.get('/metiers', need('pointage', 'voir'), wrap(async (req, res) => {
+  res.json((await q(`SELECT m.*, (SELECT count(*)::int FROM ouvriers o WHERE o.actif AND lower(o.metier) = lower(m.libelle)) AS nb_ouvriers
+    FROM metiers m WHERE m.actif OR $1 ORDER BY m.actif DESC, m.ordre, m.libelle`, [req.query.tous === '1'])).rows);
+}));
+// Ajout : depuis Paramètres, ou par la direction / le chef de chantier directement depuis la fiche d'un ouvrier
+terrainRouter.post('/metiers', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  const libelle = str(req.body?.libelle, 60); if (!libelle) throw bad('Indiquez le rôle.');
+  const exist = (await q('SELECT * FROM metiers WHERE lower(libelle) = lower($1)', [libelle])).rows[0];
+  if (exist) { if (!exist.actif) await q('UPDATE metiers SET actif = true WHERE id = $1', [exist.id]); return res.json({ ...exist, actif: true }); }
+  const r = (await q('INSERT INTO metiers (libelle, ordre) VALUES ($1, (SELECT COALESCE(max(ordre), 0) + 1 FROM metiers WHERE ordre < 100)) RETURNING *', [libelle])).rows[0];
+  await journaliser(req.ctx, { action: 'creation', entite: 'parametres', entiteId: r.id, libelle: `Rôle d'ouvrier « ${libelle} » ajouté` });
+  res.status(201).json(r);
+}));
+terrainRouter.put('/metiers/:id', need('parametres', 'modifier'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const avant = (await q('SELECT * FROM metiers WHERE id = $1', [req.params.id])).rows[0]; if (!avant) throw notFound();
+  const libelle = req.body?.libelle !== undefined ? str(req.body.libelle, 60) : avant.libelle; if (!libelle) throw bad('Indiquez le rôle.');
+  const actif = req.body?.actif === undefined ? avant.actif : !!req.body.actif;
+  if ((await q('SELECT 1 FROM metiers WHERE lower(libelle) = lower($1) AND id <> $2', [libelle, avant.id])).rowCount) throw bad('Ce rôle existe déjà.');
+  await tx(async (cl) => {
+    await cl.query('UPDATE metiers SET libelle = $2, actif = $3 WHERE id = $1', [avant.id, libelle, actif]);
+    // Renommer un rôle met à jour les ouvriers qui l'ont
+    if (libelle !== avant.libelle) await cl.query('UPDATE ouvriers SET metier = $2 WHERE lower(metier) = lower($1)', [avant.libelle, libelle]);
+  });
+  await journaliser(req.ctx, { action: 'modification', entite: 'parametres', entiteId: avant.id, libelle: `Rôle d'ouvrier « ${libelle} » ${actif ? 'modifié' : 'retiré de la liste'}` });
+  res.json({ ok: true });
+}));
+
 // ---------------- Types de paie (Paramètres) ----------------
 const BASES_PAIE = ['jour', 'heure', 'mois', 'forfait'];
 terrainRouter.get('/types-paie', need('pointage', 'voir'), wrap(async (req, res) => {

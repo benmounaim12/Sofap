@@ -54,3 +54,18 @@ test('fiche ouvrier : CIN, copie, type de paie ; paie au mois, au forfait, avanc
   assert.equal(t.status, 201);
   assert.equal((await i.put(`/api/types-paie/${T.mois}`, { actif: false })).status, 400, 'utilisé par un ouvrier actif');
 });
+
+test('rôles des ouvriers : liste réglable, ajout, renommage répercuté', async () => {
+  const i = await login('ibrahim');
+  const liste = (await i.get('/api/metiers')).body;
+  assert.ok(liste.some((m) => m.libelle === 'Maçon'));
+  const r = await i.post('/api/metiers', { libelle: 'Étancheur' });
+  assert.equal(r.status, 201);
+  assert.equal((await i.post('/api/metiers', { libelle: 'étancheur' })).status, 200, 'pas de doublon');
+  const sofap = (await i.get('/api/equipes')).body.find((e) => e.interne);
+  const o = (await i.post(`/api/chantiers/${ids.nawras}/ouvriers`, { nom: 'Test rôle', metier: 'Étancheur', equipe_id: sofap.id })).body;
+  assert.equal((await i.put(`/api/metiers/${r.body.id}`, { libelle: 'Étancheur bitume' })).status, 200);
+  assert.equal((await i.get(`/api/ouvriers/${o.id}`)).body.metier, 'Étancheur bitume');
+  assert.equal((await i.put(`/api/metiers/${r.body.id}`, { actif: false })).status, 200);
+  assert.ok(!(await i.get('/api/metiers')).body.some((m) => m.id === r.body.id));
+});

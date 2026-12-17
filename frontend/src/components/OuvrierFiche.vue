@@ -18,8 +18,7 @@
           <label class="champ">Prénom<input v-model="f.prenom" maxlength="80" :disabled="!peutModifier"></label>
           <label class="champ">N° de CIN<input v-model="f.cin" maxlength="20" placeholder="AB123456" autocapitalize="characters" :disabled="!peutModifier"></label>
           <label class="champ">Téléphone<input v-model="f.telephone" type="tel" :disabled="!peutModifier"></label>
-          <label class="champ">Rôle / métier<input v-model="f.metier" list="metiers-fiche" maxlength="60" :disabled="!peutModifier"></label>
-          <datalist id="metiers-fiche"><option v-for="m in METIERS" :key="m" :value="m" /></datalist>
+          <ChampMetier v-model="f.metier" :disabled="!peutModifier" />
           <label class="champ">Type de paie
             <select v-model="f.type_paie_id" :disabled="!peutModifier"><option v-for="t in types" :key="t.id" :value="t.id">{{ t.libelle }}</option></select></label>
           <template v-if="voitMontants">
@@ -103,10 +102,10 @@ import { dhs, jj, nombre, aujourdhui } from '../utils.js';
 import { compresser } from '../images.js';
 import Icone from './Icone.vue';
 import Visionneuse from './Visionneuse.vue';
+import ChampMetier from './ChampMetier.vue';
 
 const props = defineProps({ id: String });
 const emit = defineEmits(['fermer', 'change']);
-const METIERS = ['Chef d\'équipe', 'Maçon', 'Ferrailleur', 'Coffreur', 'Manœuvre', 'Conducteur d\'engin', 'Électricien', 'Plombier', 'Carreleur', 'Peintre', 'Menuisier', 'Gardien'];
 const AIDE = {
   jour: 'Payé à la journée : tarif × jours présents (une demi-journée compte pour moitié).',
   heure: 'Payé à l\'heure : tarif × heures pointées (8 h pour une journée, 4 h pour une demi-journée).',
