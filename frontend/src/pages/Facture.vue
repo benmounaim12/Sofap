@@ -77,6 +77,8 @@
             <label class="champ">Chantier<select v-model="s.chantier_id"><option v-for="c in state.me.chantiers" :key="c.id" :value="c.id">{{ c.nom }}</option></select></label>
             <label v-if="s.destination === 'chantier'" class="champ">Poste du budget<select v-model="s.poste_id" :disabled="s.chantier_id !== f.chantier_id"><option :value="null">—</option><option v-for="p in f.postes" :key="p.id" :value="p.id">{{ p.libelle }}</option></select></label>
             <div v-else class="info petit" style="align-self: end">Chaque ligne entre en stock au dépôt à son prix ; le coût moyen est mis à jour.</div>
+            <label v-if="s.destination === 'chantier' && f.equipes?.length" class="champ">Acheté pour<select v-model="s.equipe_id" :disabled="s.chantier_id !== f.chantier_id">
+              <option :value="null">SOFAP</option><option v-for="e in f.equipes" :key="e.id" :value="e.id">{{ e.nom }} (sous-traitant — sera retenu)</option></select></label>
             <label class="champ">Paiement prévu le<input v-model="s.date_paiement" type="date" :placeholder="'selon le délai du fournisseur'"></label>
             <label class="champ">Mode de paiement<select v-model="s.mode_paiement"><option :value="null">—</option><option v-for="m in MODES" :key="m">{{ m }}</option></select></label>
           </div>
@@ -104,7 +106,7 @@ const MOTEURS = { claude: 'lue par Claude', ocr: 'lue sur la photo', pdf: 'lue d
 const MODES = ['chèque', 'traite', 'virement', 'espèces', 'effet'];
 const f = ref(null), page = ref(0), zoom = ref(false), erreur = ref(''), erreurChargement = ref(''), envoi = ref(false), fournisseurs = ref([]);
 const s = reactive({ fournisseur_id: null, fournisseur_nom: '', ice: '', numero: '', date_facture: '', montant_ht: null, tva: null, taux_tva: null, montant_ttc: null,
-  lignes: [], destination: 'chantier', chantier_id: null, poste_id: null, date_paiement: '', mode_paiement: null });
+  lignes: [], destination: 'chantier', chantier_id: null, poste_id: null, date_paiement: '', mode_paiement: null, equipe_id: null });
 const montants = computed(() => can('factures', 'montants'));
 const modifiable = computed(() => f.value?.statut === 'a_verifier' && can('factures', 'ajouter') && montants.value);
 const fichier = computed(() => f.value?.fichiers[page.value]);
@@ -120,7 +122,7 @@ async function charger() {
     Object.assign(s, { fournisseur_id: f.value.fournisseur_id, fournisseur_nom: f.value.fournisseur_nom || '', ice: f.value.ice || '', numero: f.value.numero || '', date_facture: f.value.date_facture || '',
       montant_ht: f.value.montant_ht ?? null, tva: f.value.tva ?? null, taux_tva: f.value.taux_tva ?? null, montant_ttc: f.value.montant_ttc ?? null,
       lignes: (f.value.lignes || []).map((l) => ({ designation: l.designation, quantite: l.quantite, unite: l.unite || '', prix_unitaire: l.prix_unitaire, montant_ht: l.montant_ht, article_id: l.article_id })),
-      destination: f.value.destination, chantier_id: f.value.chantier_id, poste_id: f.value.poste_id, date_paiement: f.value.date_paiement || '', mode_paiement: f.value.mode_paiement });
+      destination: f.value.destination, chantier_id: f.value.chantier_id, poste_id: f.value.poste_id, date_paiement: f.value.date_paiement || '', mode_paiement: f.value.mode_paiement, equipe_id: f.value.equipe_id || null });
   } catch (e) { erreurChargement.value = e.status === 404 ? 'Cette facture n\'existe pas ou ne vous est pas ouverte.' : e.message; }
 }
 function choisirFournisseur() {

@@ -19,6 +19,7 @@
           <button v-if="can('chantiers', 'modifier') && !state.me.equipeRestreinte" type="button" class="btn lien petit" style="letter-spacing: 0; text-transform: none" @click="gestionEquipes = true">Gérer</button></div>
         <RouterLink v-for="e in c.equipes" :key="e.id" :to="`/chantiers/${id}/equipe/${e.id}`" :class="{ actif: equipeId === e.id }">
           <span class="point-equipe" :style="{ background: e.couleur, width: '12px', height: '12px', margin: '0 3px' }"></span>{{ e.nom }}
+          <TagEquipe v-if="e.interne !== undefined" :interne="e.interne" court style="margin-left: 4px" />
           <span v-if="c.non_lus['equipe:' + e.id]" class="compteur">{{ c.non_lus['equipe:' + e.id] }}</span>
         </RouterLink>
       </template>
@@ -91,7 +92,7 @@
         <div class="entre"><h2>Équipes du chantier</h2><button type="button" class="btn rond" aria-label="Fermer" @click="gestionEquipes = false"><Icone nom="fermer" /></button></div>
         <p class="discret petit">Chaque équipe cochée a son salon et son suivi sur ce chantier. L'équipe SOFAP y est toujours.</p>
         <label v-for="e in toutesEquipes" :key="e.id" class="coche"><input v-model="choixEquipes" type="checkbox" :value="e.id" :disabled="e.interne">
-          <span class="point-equipe" :style="{ background: e.couleur }"></span>{{ e.nom }}<span v-if="e.interne" class="discret petit">(interne)</span></label>
+          <span class="point-equipe" :style="{ background: e.couleur }"></span>{{ e.nom }} <TagEquipe :interne="e.interne" /></label>
         <div class="pied-fenetre"><button type="button" class="btn" @click="gestionEquipes = false">Annuler</button><button class="btn noir">Enregistrer</button></div>
       </form>
     </div>
@@ -116,6 +117,7 @@ import ListeEcheances from '../components/ListeEcheances.vue';
 import PanneauBudget from '../components/PanneauBudget.vue';
 import PanneauDecomptes from '../components/PanneauDecomptes.vue';
 import PanneauEquipe from '../components/PanneauEquipe.vue';
+import TagEquipe from '../components/TagEquipe.vue';
 import PanneauPV from '../components/PanneauPV.vue';
 import TacheFenetre from '../components/TacheFenetre.vue';
 

@@ -40,3 +40,36 @@ test('budget paramétrable : postes par défaut, budget à la création, poste �
   const so2 = (await i.get(`/api/chantiers/${ids.jnane}/budget`)).body.postes.find((p) => p.code === 'second_oeuvre');
   assert.ok(so2.depense >= 180);
 });
+
+test('achats pour un sous-traitant : imputés à l\'équipe puis retenus sur son échéance', async () => {
+  const i = await login('ibrahim');
+  const cap0 = (await i.get('/api/equipes')).body.find((e) => e.nom === 'Cap Construction');
+  assert.equal((await i.put(`/api/chantiers/${ids.jnane}/equipes`, { equipes: [cap0.id] })).status, 200);
+  const equipes = (await i.get(`/api/chantiers/${ids.jnane}/equipes`)).body;
+  const cap = equipes.find((e) => e.nom === 'Cap Construction');
+  assert.ok(cap, 'Cap Construction sur Jnane');
+  // gasoil et sortie de dépôt pour l'équipe
+  const fd = new FormData(); fd.append('engin', 'Bétonnière Cap'); fd.append('litres', '50'); fd.append('montant', '660'); fd.append('equipe_id', cap.id);
+  assert.equal((await i.form(`/api/chantiers/${ids.jnane}/gasoil`, fd)).status, 201);
+  const art = (await i.get('/api/depot/articles')).body.find((x) => x.designation.startsWith('Casque'));
+  const d = (await i.post(`/api/chantiers/${ids.jnane}/demandes`, { lignes: [{ article_id: art.id, quantite: 2 }], equipe_id: cap.id })).body.id;
+  assert.equal((await i.post(`/api/depot/demandes/${d}/livrer`, {})).status, 200);
+  let fiche = (await i.get(`/api/equipes/${cap.id}`)).body;
+  assert.equal(fiche.achats.filter((a) => !a.retenue_id).length, 2);
+  const aRetenir = fiche.a_retenir;
+  assert.ok(aRetenir >= 660);
+  // échéance du sous-traitant
+  const ech = await i.post(`/api/chantiers/${ids.jnane}/echeances`, { sens: 'payer', type: 'fournisseur', libelle: 'Situation n° 1 Cap', montant: 50000, date_echeance: '2027-01-15', fournisseur_id: fiche.fournisseur_id });
+  assert.equal(ech.status, 201, JSON.stringify(ech.body));
+  const r = await i.post(`/api/equipes/${cap.id}/retenues`, { echeance_id: ech.body.id });
+  assert.equal(r.status, 201, JSON.stringify(r.body));
+  const e2 = (await i.get('/api/echeances?statut=a_venir')).body.find((x) => x.id === ech.body.id);
+  assert.equal(Number(e2.montant), Math.round((50000 - aRetenir) * 100) / 100);
+  fiche = (await i.get(`/api/equipes/${cap.id}`)).body;
+  assert.equal(fiche.a_retenir, 0); assert.equal(fiche.retenues.length, 1);
+  assert.equal((await i.post(`/api/equipes/${cap.id}/retenues`, { echeance_id: ech.body.id })).status, 400, 'plus rien à retenir');
+  // annulation : l'échéance retrouve son montant
+  assert.equal((await i.del(`/api/retenues/${r.body.id}`)).status, 200);
+  const e3 = (await i.get('/api/echeances?statut=a_venir')).body.find((x) => x.id === ech.body.id);
+  assert.equal(Number(e3.montant), 50000);
+});

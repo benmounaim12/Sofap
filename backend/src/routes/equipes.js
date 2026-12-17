@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { q, tx } from '../db.js';
 import { wrap, bad, notFound, forbidden, str, isUuid } from '../util.js';
 import { need, can, chantierAccessible, voitChantier } from '../perms.js';
-import { journaliser } from '../audit.js';
+import { journaliser, dhs } from '../audit.js';
 
 export const equipesRouter = Router();
 
@@ -35,6 +35,26 @@ async function paiements(fournisseurId, chantierId = null) {
   return { ...f, ...e, factures, echeances };
 }
 
+// Achats faits par SOFAP pour une équipe sous-traitante : factures (TTC), sorties du dépôt (au coût moyen), bons de gasoil (TTC).
+// Ceux qui ne sont pas encore retenus s'imputent sur une prochaine échéance du sous-traitant.
+async function achatsEquipe(equipeId, chantierId = null) {
+  return (await q(`
+    SELECT 'facture' AS type, f.id, COALESCE(f.date_facture, f.cree_le::date) AS jour, c.nom AS chantier_nom,
+      'Facture ' || COALESCE(f.numero, '') || ' · ' || COALESCE(fo.nom, f.fournisseur_nom, 'fournisseur') AS libelle, f.montant_ttc::float AS montant, f.retenue_id
+      FROM factures f JOIN chantiers c ON c.id = f.chantier_id LEFT JOIN fournisseurs fo ON fo.id = f.fournisseur_id
+      WHERE f.equipe_id = $1 AND f.statut = 'validee' AND ($2::uuid IS NULL OR f.chantier_id = $2)
+    UNION ALL
+    SELECT 'depot', m.demande_id, max(m.jour), max(c.nom), 'Dépôt : ' || string_agg(a.designation || ' × ' || trim(to_char(-m.quantite, 'FM999990.###')) || ' ' || a.unite, ', '),
+      round(sum(-m.quantite * m.cout_unitaire), 2)::float, (array_agg(m.retenue_id))[1]
+      FROM mouvements_depot m JOIN articles a ON a.id = m.article_id JOIN chantiers c ON c.id = m.chantier_id
+      WHERE m.equipe_id = $1 AND m.type = 'sortie' AND ($2::uuid IS NULL OR m.chantier_id = $2) GROUP BY m.demande_id
+    UNION ALL
+    SELECT 'gasoil', b.id, b.jour, c.nom, 'Gasoil · ' || b.engin || ' (' || trim(to_char(b.litres, 'FM99990.#')) || ' L)', b.montant::float, b.retenue_id
+      FROM bons_gasoil b JOIN chantiers c ON c.id = b.chantier_id
+      WHERE b.equipe_id = $1 AND b.annule_le IS NULL AND b.montant > 0 AND ($2::uuid IS NULL OR b.chantier_id = $2)
+    ORDER BY 3 DESC LIMIT 200`, [equipeId, chantierId])).rows;
+}
+
 // ---------------------------------------------------------------- Liste et fiche
 equipesRouter.get('/equipes', wrap(async (req, res) => {
   if (!req.ctx.equipeRestreinte && !can(req.ctx, 'equipes', 'voir')) throw forbidden();
@@ -59,7 +79,14 @@ equipesRouter.get('/equipes/:id', wrap(async (req, res) => {
   const materiels = (await q(`SELECT m.*, c.nom AS chantier_nom FROM materiels m LEFT JOIN chantiers c ON c.id = m.chantier_id WHERE m.equipe_id = $1 ORDER BY m.actif DESC, m.designation`, [e.id])).rows;
   const comptes = can(req.ctx, 'utilisateurs', 'voir') ? (await q(`SELECT u.id, u.nom, u.email, u.telephone, u.actif, r.libelle AS role FROM utilisateurs u JOIN roles r ON r.id = u.role_id
     WHERE u.equipe_id = $1 ORDER BY u.actif DESC, u.nom`, [e.id])).rows : undefined;
-  res.json({ ...e, chantiers, materiels, comptes, paiements: voitPaiements(req.ctx) ? await paiements(e.fournisseur_id) : undefined,
+  let achats, retenues;
+  if (voitPaiements(req.ctx) && !e.interne) {
+    achats = await achatsEquipe(e.id);
+    retenues = (await q(`SELECT r.*, ec.libelle AS echeance_libelle, ec.date_echeance, ec.statut AS echeance_statut, u.nom AS auteur_nom FROM retenues_equipe r
+      LEFT JOIN echeances ec ON ec.id = r.echeance_id LEFT JOIN utilisateurs u ON u.id = r.auteur_id WHERE r.equipe_id = $1 AND r.annulee_le IS NULL ORDER BY r.cree_le DESC`, [e.id])).rows;
+  }
+  res.json({ ...e, chantiers, materiels, comptes, achats, retenues, a_retenir: achats ? Math.round(achats.filter((a) => !a.retenue_id).reduce((t, a) => t + a.montant, 0) * 100) / 100 : undefined,
+    paiements: voitPaiements(req.ctx) ? await paiements(e.fournisseur_id) : undefined,
     peut_modifier: can(req.ctx, 'equipes', 'modifier'), peut_materiel: peutMateriel(req.ctx, e.id) });
 }));
 
@@ -97,6 +124,11 @@ equipesRouter.put('/equipes/:id', need('equipes', 'modifier'), wrap(async (req, 
 }));
 
 // ---------------------------------------------------------------- Équipes d'un chantier
+equipesRouter.get('/chantiers/:id/equipes', wrap(async (req, res) => {
+  const c = await chantierAccessible(req.ctx, req.params.id);
+  res.json((await q(`SELECT e.id, e.nom, e.interne, e.couleur FROM chantier_equipes ce JOIN equipes e ON e.id = ce.equipe_id
+    WHERE ce.chantier_id = $1 AND e.actif AND ($2::uuid IS NULL OR e.id = $2) ORDER BY e.interne DESC, e.nom`, [c.id, req.ctx.equipeRestreinte])).rows);
+}));
 equipesRouter.put('/chantiers/:id/equipes', need('chantiers', 'modifier'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
   const ids = req.body?.equipes;
@@ -135,7 +167,49 @@ equipesRouter.get('/chantiers/:id/equipes/:eid/suivi', wrap(async (req, res) => 
     ouvriers, presents_aujourdhui: jours.find((j) => String(j.jour).slice(0, 10) === new Date().toISOString().slice(0, 10))?.presents ?? null,
     jours, taches, taches_terminees: terminees, gasoil, materiels,
     paiements: voitPaiements(req.ctx) && !e.interne ? await paiements(e.fournisseur_id, c.id) : undefined,
+    achats: voitPaiements(req.ctx) && !e.interne ? await achatsEquipe(e.id, c.id) : undefined,
   });
+}));
+
+// ---------------------------------------------------------------- Retenues sur le sous-traitant
+// Le total des achats pas encore retenus est déduit d'une échéance à venir du sous-traitant (situation à payer).
+equipesRouter.post('/equipes/:id/retenues', need('echeances', 'ajouter'), wrap(async (req, res) => {
+  const e = await lireEquipe(req.params.id);
+  if (e.interne || !voitPaiements(req.ctx) || !can(req.ctx, 'echeances', 'montants')) throw forbidden();
+  const echId = req.body?.echeance_id;
+  if (!isUuid(echId)) throw bad('Choisissez l\'échéance sur laquelle retenir les achats.');
+  const r = await tx(async (cl) => {
+    const ech = (await cl.query('SELECT * FROM echeances WHERE id = $1 FOR UPDATE', [echId])).rows[0];
+    if (!ech || ech.fournisseur_id !== e.fournisseur_id || ech.statut !== 'a_venir' || ech.sens !== 'payer') throw bad('Choisissez une échéance à venir de ce sous-traitant.');
+    const achats = (await achatsEquipe(e.id)).filter((a) => !a.retenue_id);
+    const total = Math.round(achats.reduce((t, a) => t + a.montant, 0) * 100) / 100;
+    if (!(total > 0)) throw bad('Aucun achat à retenir.');
+    if (total > Number(ech.montant) + 0.005) throw bad(`Les achats à retenir (${dhs(total)}) dépassent cette échéance (${dhs(ech.montant)}) : choisissez une échéance plus importante.`);
+    const ret = (await cl.query('INSERT INTO retenues_equipe (equipe_id, echeance_id, montant, auteur_id) VALUES ($1,$2,$3,$4) RETURNING *', [e.id, ech.id, total, req.ctx.id])).rows[0];
+    const ids = (t) => achats.filter((a) => a.type === t).map((a) => a.id);
+    if (ids('facture').length) await cl.query('UPDATE factures SET retenue_id = $2 WHERE id = ANY($1)', [ids('facture'), ret.id]);
+    if (ids('depot').length) await cl.query('UPDATE mouvements_depot SET retenue_id = $2 WHERE demande_id = ANY($1) AND equipe_id = $3 AND retenue_id IS NULL', [ids('depot'), ret.id, e.id]);
+    if (ids('gasoil').length) await cl.query('UPDATE bons_gasoil SET retenue_id = $2 WHERE id = ANY($1)', [ids('gasoil'), ret.id]);
+    await cl.query('UPDATE echeances SET montant = montant - $2 WHERE id = $1', [ech.id, total]);
+    return { ...ret, echeance: ech, nb: achats.length };
+  });
+  await journaliser(req.ctx, { action: 'modification', entite: 'equipe', entiteId: e.id,
+    libelle: `Retenue de ${dhs(r.montant)} (${r.nb} achat(s)) sur l'échéance « ${r.echeance.libelle} » de ${e.nom} : ${dhs(r.echeance.montant)} → ${dhs(Number(r.echeance.montant) - r.montant)}` });
+  res.status(201).json({ id: r.id, montant: r.montant });
+}));
+equipesRouter.delete('/retenues/:id', need('echeances', 'ajouter'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const ret = (await q('SELECT * FROM retenues_equipe WHERE id = $1 AND annulee_le IS NULL', [req.params.id])).rows[0];
+  if (!ret || !voitPaiements(req.ctx)) throw notFound();
+  await tx(async (cl) => {
+    const ech = ret.echeance_id ? (await cl.query('SELECT * FROM echeances WHERE id = $1 FOR UPDATE', [ret.echeance_id])).rows[0] : null;
+    if (ech && ech.statut === 'reglee') throw bad('L\'échéance est déjà réglée : la retenue ne peut plus être annulée.');
+    if (ech && ech.statut === 'a_venir') await cl.query('UPDATE echeances SET montant = montant + $2 WHERE id = $1', [ech.id, ret.montant]);
+    for (const t of ['factures', 'mouvements_depot', 'bons_gasoil']) await cl.query(`UPDATE ${t} SET retenue_id = NULL WHERE retenue_id = $1`, [ret.id]);
+    await cl.query('UPDATE retenues_equipe SET annulee_le = now() WHERE id = $1', [ret.id]);
+  });
+  await journaliser(req.ctx, { action: 'modification', entite: 'equipe', entiteId: ret.equipe_id, libelle: `Retenue de ${dhs(ret.montant)} annulée` });
+  res.json({ ok: true });
 }));
 
 // ---------------------------------------------------------------- Matériel

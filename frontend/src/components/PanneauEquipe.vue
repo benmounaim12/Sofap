@@ -4,6 +4,7 @@
     <template v-else>
       <div class="entre" style="flex-wrap: wrap; gap: 10px">
         <div class="petit discret">
+          <TagEquipe :interne="d.equipe.interne" style="margin-right: 6px" />
           <template v-if="d.equipe.responsable">Responsable : <b style="color: var(--encre)">{{ d.equipe.responsable }}</b></template>
           <template v-if="d.equipe.telephone"> · <a :href="`tel:${d.equipe.telephone}`">{{ d.equipe.telephone }}</a></template>
         </div>
@@ -52,6 +53,15 @@
         <div class="ligne" style="flex-wrap: wrap; gap: 6px"><span v-for="m in d.materiels" :key="m.id" class="pastille">{{ m.designation }}<template v-if="m.reference"> · {{ m.reference }}</template></span></div>
       </div>
 
+      <div v-if="d.achats?.length">
+        <div class="entre" style="margin-bottom: 8px"><div class="etiquette">Achats faits pour l'équipe sur ce chantier</div>
+          <RouterLink :to="`/equipes/${d.equipe.id}`" class="petit" style="font-weight: 600">Retenir sur une échéance</RouterLink></div>
+        <div class="defile" style="border-radius: 12px"><table class="tableau" style="min-width: 480px">
+          <tbody><tr v-for="a in d.achats" :key="a.type + a.id"><td class="discret">{{ jj(a.jour) }}</td><td>{{ a.libelle }}</td><td class="d nb">{{ dhs(a.montant, 2) }}</td>
+            <td><span class="pastille" :class="a.retenue_id ? 'vert' : 'or'">{{ a.retenue_id ? 'retenu' : 'à retenir' }}</span></td></tr></tbody>
+        </table></div>
+      </div>
+
       <div v-if="d.paiements && (d.paiements.factures.length || d.paiements.echeances.length)">
         <div class="etiquette" style="margin-bottom: 8px">Paiements sur ce chantier</div>
         <div class="defile" style="border-radius: 12px"><table class="tableau" style="min-width: 480px">
@@ -71,6 +81,7 @@ import { api } from '../api.js';
 import { can } from '../store.js';
 import { dhs, jj, nombre, aujourdhui } from '../utils.js';
 import Icone from './Icone.vue';
+import TagEquipe from './TagEquipe.vue';
 
 const props = defineProps({ chantierId: String, equipeId: String });
 defineEmits(['tache']);

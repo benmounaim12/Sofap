@@ -12,7 +12,7 @@
         <div class="corps">
           <div class="entre" style="align-items: flex-start; gap: 10px">
             <div><h2 style="font-size: 20px">{{ e.nom }}</h2>
-              <div class="discret petit">{{ e.interne ? 'Équipe interne' : 'Prestataire' }}<template v-if="e.responsable"> · {{ e.responsable }}</template><template v-if="e.telephone"> · {{ e.telephone }}</template></div></div>
+              <div class="discret petit"><TagEquipe :interne="e.interne" /><template v-if="e.responsable"> · {{ e.responsable }}</template><template v-if="e.telephone"> · {{ e.telephone }}</template></div></div>
             <span v-if="!e.actif" class="pastille rouge">Inactive</span>
             <span v-else-if="e.taches_retard" class="pastille rouge">{{ e.taches_retard }} en retard</span>
           </div>
@@ -34,6 +34,7 @@ import { api } from '../api.js';
 import { can } from '../store.js';
 import Icone from '../components/Icone.vue';
 import EquipeForm from '../components/EquipeForm.vue';
+import TagEquipe from '../components/TagEquipe.vue';
 const equipes = ref([]), erreur = ref(''), edition = ref(null);
 onMounted(async () => { try { equipes.value = await api.get('/equipes'); } catch (e) { erreur.value = e.message; } });
 </script>

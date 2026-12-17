@@ -74,6 +74,8 @@
           <button v-if="demande.lignes.length > 1" type="button" class="btn rond" aria-label="Retirer" @click="demande.lignes.splice(i, 1)"><Icone nom="fermer" /></button>
         </div>
         <button type="button" class="btn lien" style="align-self: flex-start" @click="demande.lignes.push({ article_id: '', quantite: null })">+ Autre article</button>
+        <label v-if="equipesDemande.length && !state.me.equipeRestreinte" class="champ">Pour l'équipe<select v-model="demande.equipe_id"><option value="">SOFAP</option>
+          <option v-for="e in equipesDemande" :key="e.id" :value="e.id">{{ e.nom }} (sous-traitant — sera retenu)</option></select></label>
         <label v-if="postesDemande.length" class="champ">Poste du budget<select v-model="demande.poste_id"><option v-for="p in postesDemande" :key="p.id" :value="p.id">{{ p.libelle }}</option></select></label>
         <label class="champ">Note<input v-model="demande.note" maxlength="500" placeholder="ex. pour le coffrage du bloc C"></label>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
@@ -135,15 +137,16 @@ async function charger() {
   if (onglet.value === 'mouvements') mouvements.value = await api.get('/depot/mouvements').catch(() => []);
 }
 // Poste du budget de la demande : « Matériel sorti du dépôt » par défaut
-const postesDemande = ref([]);
+const postesDemande = ref([]), equipesDemande = ref([]);
 watch(() => demande.value?.chantier, async (id) => {
   postesDemande.value = id ? (await api.get(`/chantiers/${id}/postes`).catch(() => [])).filter((p) => !['main_oeuvre', 'gasoil'].includes(p.code)) : [];
-  if (demande.value) demande.value.poste_id = postesDemande.value.find((p) => p.code === 'depot')?.id || '';
+  equipesDemande.value = id ? (await api.get(`/chantiers/${id}/equipes`).catch(() => [])).filter((e) => !e.interne) : [];
+  if (demande.value) { demande.value.poste_id = postesDemande.value.find((p) => p.code === 'depot')?.id || ''; demande.value.equipe_id = ''; }
 });
 function ouvrirDemande(chantier) { erreur.value = ''; demande.value = { chantier: chantier || state.me.chantiers.find((c) => c.statut === 'en_cours')?.id || state.me.chantiers[0]?.id, lignes: [{ article_id: '', quantite: null }], note: '' }; }
 async function envoyerDemande() {
   erreur.value = '';
-  try { await api.post(`/chantiers/${demande.value.chantier}/demandes`, { lignes: demande.value.lignes, note: demande.value.note, poste_id: demande.value.poste_id || undefined }); demande.value = null; toast('Demande envoyée au dépôt'); onglet.value = 'demandes'; await charger(); }
+  try { await api.post(`/chantiers/${demande.value.chantier}/demandes`, { lignes: demande.value.lignes, note: demande.value.note, poste_id: demande.value.poste_id || undefined, equipe_id: demande.value.equipe_id || undefined }); demande.value = null; toast('Demande envoyée au dépôt'); onglet.value = 'demandes'; await charger(); }
   catch (e) { erreur.value = e.message; }
 }
 async function livrer(d) {

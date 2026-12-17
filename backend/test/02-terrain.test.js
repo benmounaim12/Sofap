@@ -62,7 +62,9 @@ test('paie de la période : avances, échéance créée, jours verrouillés', as
   const calc = (await i.get(`/api/chantiers/${ids.jnane}/paie?debut=${debut}&fin=${fin}`)).body;
   assert.equal(calc.jours_pointes, 10);
   const premier = calc.lignes[0];
-  const r = await i.post(`/api/chantiers/${ids.jnane}/paies`, { debut, fin, avances: { [premier.ouvrier_id]: 200 } });
+  // avance versée pendant la période : déduite automatiquement à la clôture
+  assert.equal((await i.post(`/api/ouvriers/${premier.ouvrier_id}/avances`, { montant: 200, date_avance: debut })).status, 201);
+  const r = await i.post(`/api/chantiers/${ids.jnane}/paies`, { debut, fin });
   assert.equal(r.status, 201, JSON.stringify(r.body));
   assert.equal(r.body.total, Math.round((calc.total - 200) * 100) / 100);
   assert.equal((await i.post(`/api/chantiers/${ids.jnane}/paies`, { debut, fin })).status, 400, 'pas deux paies sur la même période');

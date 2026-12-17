@@ -133,6 +133,7 @@ achatsRouter.get('/factures/:id', wrap(async (req, res) => {
   f.fichiers = (await q('SELECT id, nom, type_mime, taille FROM pieces_jointes WHERE message_id = $1 ORDER BY cree_le', [f.message_id])).rows;
   f.postes = (await q('SELECT id, code, libelle FROM postes_budget WHERE chantier_id = $1 ORDER BY ordre', [f.chantier_id])).rows.filter((p) => !['main_oeuvre', 'gasoil', 'depot'].includes(p.code));
   f.chantier = (await q('SELECT id, nom, code FROM chantiers WHERE id = $1', [f.chantier_id])).rows[0];
+  f.equipes = (await q(`SELECT e.id, e.nom, e.couleur FROM chantier_equipes ce JOIN equipes e ON e.id = ce.equipe_id WHERE ce.chantier_id = $1 AND NOT e.interne AND e.actif ORDER BY e.nom`, [f.chantier_id])).rows;
   f.fournisseur = f.fournisseur_id ? (await q('SELECT * FROM fournisseurs WHERE id = $1', [f.fournisseur_id])).rows[0] : null;
   const u = (await q('SELECT a.nom AS auteur_nom, v.nom AS valideur_nom FROM factures f LEFT JOIN utilisateurs a ON a.id = f.auteur_id LEFT JOIN utilisateurs v ON v.id = f.valide_par WHERE f.id = $1', [f.id])).rows[0];
   Object.assign(f, u);
@@ -148,7 +149,9 @@ function lireSaisie(b) {
     fournisseur_id: b.fournisseur_id || null, fournisseur_nom: str(b.fournisseur_nom, 200), ice: str(b.ice, 20)?.replace(/\D/g, '') || null, numero: str(b.numero, 60),
     date_facture: b.date_facture || null, montant_ht: numOuNull(b.montant_ht), tva: numOuNull(b.tva), taux_tva: numOuNull(b.taux_tva), montant_ttc: numOuNull(b.montant_ttc),
     poste_id: b.poste_id || null, destination: b.destination === 'depot' ? 'depot' : 'chantier', date_paiement: b.date_paiement || null, mode_paiement: str(b.mode_paiement, 30),
+    equipe_id: b.equipe_id || null,
   };
+  if (f.equipe_id && !isUuid(f.equipe_id)) throw bad('Équipe invalide.');
   if (f.fournisseur_id && !isUuid(f.fournisseur_id)) throw bad('Fournisseur invalide.');
   if (f.poste_id && !isUuid(f.poste_id)) throw bad('Poste invalide.');
   if (f.date_facture && !isDate(f.date_facture)) throw bad('Date de facture invalide.');
@@ -164,11 +167,22 @@ function lireSaisie(b) {
   return { f, lignes };
 }
 
+// Achat fait pour une équipe sous-traitante (retenu ensuite sur ce qu'on lui doit) : l'équipe doit être sur le chantier,
+// et la facture ne peut pas être celle du sous-traitant lui-même
+async function verifierEquipeAchat(cl, f, chantierId) {
+  if (!f.equipe_id) return;
+  const e = (await cl.query(`SELECT e.interne, e.fournisseur_id FROM equipes e JOIN chantier_equipes ce ON ce.equipe_id = e.id AND ce.chantier_id = $2 WHERE e.id = $1`, [f.equipe_id, chantierId])).rows[0];
+  if (!e) throw bad('Cette équipe n\'est pas sur le chantier.');
+  if (e.interne) { f.equipe_id = null; return; }
+  if (f.fournisseur_id && f.fournisseur_id === e.fournisseur_id) throw bad('C\'est la facture du sous-traitant lui-même : elle ne peut pas être un achat à retenir sur lui.');
+  if (f.destination === 'depot') throw bad('Un achat pour une équipe doit être imputé au chantier, pas au dépôt.');
+}
 async function enregistrerSaisie(cl, facture, { f, lignes }, chantierId) {
   if (f.poste_id && !(await cl.query('SELECT 1 FROM postes_budget WHERE id = $1 AND chantier_id = $2', [f.poste_id, chantierId])).rowCount) throw bad('Ce poste n\'appartient pas au chantier.');
+  await verifierEquipeAchat(cl, f, chantierId);
   await cl.query(`UPDATE factures SET fournisseur_id=$2, fournisseur_nom=$3, ice=$4, numero=$5, date_facture=$6, montant_ht=$7, tva=$8, taux_tva=$9, montant_ttc=$10,
-      poste_id=$11, destination=$12, date_paiement=$13, mode_paiement=$14, chantier_id=$15 WHERE id=$1`,
-    [facture.id, f.fournisseur_id, f.fournisseur_nom, f.ice, f.numero, f.date_facture, f.montant_ht, f.tva, f.taux_tva, f.montant_ttc, f.poste_id, f.destination, f.date_paiement, f.mode_paiement, chantierId]);
+      poste_id=$11, destination=$12, date_paiement=$13, mode_paiement=$14, chantier_id=$15, equipe_id=$16 WHERE id=$1`,
+    [facture.id, f.fournisseur_id, f.fournisseur_nom, f.ice, f.numero, f.date_facture, f.montant_ht, f.tva, f.taux_tva, f.montant_ttc, f.poste_id, f.destination, f.date_paiement, f.mode_paiement, chantierId, f.equipe_id]);
   if (lignes) {
     await cl.query('DELETE FROM facture_lignes WHERE facture_id = $1', [facture.id]);
     for (const [k, l] of lignes.entries())
@@ -411,11 +425,12 @@ achatsRouter.get('/depot/demandes', need('depot', 'voir'), wrap(async (req, res)
   const params = [...p]; let where = w;
   if (req.query.statut) { params.push(String(req.query.statut)); where += ` AND d.statut = $${params.length}`; }
   if (req.query.chantier && isUuid(req.query.chantier)) { params.push(req.query.chantier); where += ` AND d.chantier_id = $${params.length}`; }
-  const rows = (await q(`SELECT d.*, c.nom AS chantier_nom, u.nom AS auteur_nom,
+  const rows = (await q(`SELECT d.*, c.nom AS chantier_nom, u.nom AS auteur_nom, eq.nom AS equipe_nom, eq.couleur AS equipe_couleur, pb.libelle AS poste_libelle,
       COALESCE((SELECT json_agg(json_build_object('article_id', l.article_id, 'designation', a.designation, 'unite', a.unite, 'quantite', l.quantite, 'quantite_livree', l.quantite_livree,
         'stock', (SELECT COALESCE(sum(m.quantite), 0) FROM mouvements_depot m WHERE m.article_id = a.id)) ORDER BY a.designation)
         FROM demande_lignes l JOIN articles a ON a.id = l.article_id WHERE l.demande_id = d.id), '[]') AS lignes
     FROM demandes_materiel d JOIN chantiers c ON c.id = d.chantier_id LEFT JOIN utilisateurs u ON u.id = d.auteur_id
+      LEFT JOIN equipes eq ON eq.id = d.equipe_id LEFT JOIN postes_budget pb ON pb.id = d.poste_id
     WHERE ${where} ORDER BY (d.statut = 'demandee') DESC, d.cree_le DESC LIMIT 100`, params)).rows;
   res.json(rows);
 }));
@@ -432,7 +447,14 @@ achatsRouter.post('/chantiers/:id/demandes', need('depot', 'ajouter'), wrap(asyn
   if (arts.size !== vus.size) throw bad('Article inconnu.');
   const id = await tx(async (cl) => {
     const posteId = await posteDuChantier(cl, req.body?.poste_id, c.id, 'depot');
-    const d = (await cl.query('INSERT INTO demandes_materiel (chantier_id, note, auteur_id, poste_id) VALUES ($1,$2,$3,$4) RETURNING id', [c.id, str(req.body?.note, 500), req.ctx.id, posteId])).rows[0];
+    // Demande pour une équipe sous-traitante : la sortie lui sera retenue (un compte d'équipe demande toujours pour la sienne)
+    let equipeId = req.ctx.equipeRestreinte || req.body?.equipe_id || null;
+    if (equipeId) {
+      const e = isUuid(equipeId) ? (await cl.query('SELECT e.interne FROM equipes e JOIN chantier_equipes ce ON ce.equipe_id = e.id AND ce.chantier_id = $2 WHERE e.id = $1', [equipeId, c.id])).rows[0] : null;
+      if (!e) throw bad('Cette équipe n\'est pas sur le chantier.');
+      if (e.interne) equipeId = null;
+    }
+    const d = (await cl.query('INSERT INTO demandes_materiel (chantier_id, note, auteur_id, poste_id, equipe_id) VALUES ($1,$2,$3,$4,$5) RETURNING id', [c.id, str(req.body?.note, 500), req.ctx.id, posteId, equipeId])).rows[0];
     for (const l of lignes) await cl.query('INSERT INTO demande_lignes (demande_id, article_id, quantite) VALUES ($1,$2,$3)', [d.id, l.article_id, Number(l.quantite)]);
     const mid = await publier(cl, { chantierId: c.id, salon: 'budget', auteurId: req.ctx.id, texte: str(req.body?.note, 500), objetType: 'mouvement', objetId: d.id,
       resume: { libelle: 'Demande de matériel au dépôt', lignes: lignes.map((l) => ({ article: arts.get(l.article_id).designation, unite: arts.get(l.article_id).unite, quantite: Number(l.quantite) })) } });
@@ -456,8 +478,8 @@ achatsRouter.post('/depot/demandes/:id/livrer', need('depot', 'valider'), wrap(a
       if (!qte) { await cl.query('UPDATE demande_lignes SET quantite_livree = 0 WHERE demande_id = $1 AND article_id = $2', [d.id, l.article_id]); continue; }
       const stock = Number((await cl.query('SELECT COALESCE(sum(quantite), 0) AS s FROM mouvements_depot WHERE article_id = $1', [l.article_id])).rows[0].s);
       if (qte > stock + 1e-9) throw bad(`Stock insuffisant pour « ${l.designation} » : ${stock} ${l.unite} au dépôt.`);
-      await cl.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, chantier_id, demande_id, auteur_id, poste_id) VALUES ($1,'sortie',$2,$3,$4,$5,$6,$7)`,
-        [l.article_id, -qte, l.cmup, d.chantier_id, d.id, req.ctx.id, d.poste_id]);
+      await cl.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, chantier_id, demande_id, auteur_id, poste_id, equipe_id) VALUES ($1,'sortie',$2,$3,$4,$5,$6,$7,$8)`,
+        [l.article_id, -qte, l.cmup, d.chantier_id, d.id, req.ctx.id, d.poste_id, d.equipe_id]);
       await cl.query('UPDATE demande_lignes SET quantite_livree = $3 WHERE demande_id = $1 AND article_id = $2', [d.id, l.article_id, qte]);
       valeur += qte * Number(l.cmup); resume.push({ article: l.designation, unite: l.unite, quantite: qte });
     }
