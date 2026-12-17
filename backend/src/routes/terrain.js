@@ -3,7 +3,7 @@ import { Router } from 'express';
 import { q, tx } from '../db.js';
 import { wrap, bad, notFound, forbidden, str, isUuid, isDate, money, round2 } from '../util.js';
 import { need, can, chantierAccessible, filtreChantiers, voitChantier, equipeDemandee, equipeInterneId } from '../perms.js';
-import { upload, supprimerFichiers } from '../uploads.js';
+import { upload, supprimerFichiers, nomFichier } from '../uploads.js';
 import { publier, majResume } from '../fil.js';
 import { journaliser, dhs, jj } from '../audit.js';
 
@@ -19,36 +19,49 @@ const ajoutJours = (d, n) => { const x = new Date(d + 'T00:00:00Z'); x.setUTCDat
 // ============================ Ouvriers ============================
 function vueOuvrier(ctx, o) {
   if (can(ctx, 'pointage', 'montants')) return o;
-  const { tarif_jour, tarif_heure, ...reste } = o; return reste;   // eslint-disable-line no-unused-vars
+  const { tarif_jour, tarif_heure, salaire_mensuel, forfait, ...reste } = o; return reste;   // eslint-disable-line no-unused-vars
 }
 
 terrainRouter.get('/chantiers/:id/ouvriers', need('pointage', 'voir'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
   const equipe = req.ctx.equipeRestreinte || (req.query.equipe ? await equipeDemandee(req.ctx, req.query.equipe, c.id) : null);
-  const rows = (await q(`SELECT o.*, e.nom AS equipe_nom,
-      (SELECT count(*)::int FROM pointage_lignes pl WHERE pl.ouvrier_id = o.id) AS nb_pointages FROM ouvriers o JOIN equipes e ON e.id = o.equipe_id
+  const rows = (await q(`SELECT o.*, e.nom AS equipe_nom, tp.libelle AS type_paie_libelle, tp.base AS type_paie_base,
+      (SELECT count(*)::int FROM avances a WHERE a.ouvrier_id = o.id AND a.paie_id IS NULL) AS nb_avances,
+      (SELECT count(*)::int FROM pointage_lignes pl WHERE pl.ouvrier_id = o.id) AS nb_pointages FROM ouvriers o JOIN equipes e ON e.id = o.equipe_id LEFT JOIN types_paie tp ON tp.id = o.type_paie_id
     WHERE o.chantier_id = $1 AND (o.actif OR $2) AND ($3::uuid IS NULL OR o.equipe_id = $3) ORDER BY o.actif DESC, e.interne DESC, o.metier NULLS LAST, o.nom`, [c.id, req.query.tous === '1', equipe])).rows;
   res.json(rows.map((o) => vueOuvrier(req.ctx, o)));
 }));
 
-function lireOuvrier(ctx, b, avant = {}) {
+async function lireOuvrier(ctx, b, avant = {}) {
   const nom = str(b.nom, 120) ?? avant.nom;
   if (!nom) throw bad('Indiquez le nom de l\'ouvrier.');
-  const o = { nom, telephone: b.telephone !== undefined ? str(b.telephone, 40) : avant.telephone ?? null, metier: b.metier !== undefined ? str(b.metier, 60) : avant.metier ?? null,
-    tarif_jour: avant.tarif_jour ?? 0, tarif_heure: avant.tarif_heure ?? 0, actif: b.actif === undefined ? (avant.actif ?? true) : !!b.actif };
+  const garde = (k, n) => (b[k] !== undefined ? str(b[k], n) : avant[k] ?? null);
+  const cin = b.cin !== undefined ? (str(b.cin, 20) || '').toUpperCase().replace(/\s+/g, '') || null : avant.cin ?? null;
+  if (cin && !/^[A-Z]{1,2}\d{3,8}$/.test(cin)) throw bad('N° de CIN invalide (ex. AB123456).');
+  const o = { nom, prenom: garde('prenom', 80), cin, telephone: garde('telephone', 40), metier: garde('metier', 60),
+    type_paie_id: avant.type_paie_id ?? null, tarif_jour: avant.tarif_jour ?? 0, tarif_heure: avant.tarif_heure ?? 0,
+    salaire_mensuel: avant.salaire_mensuel ?? 0, forfait: avant.forfait ?? 0, actif: b.actif === undefined ? (avant.actif ?? true) : !!b.actif };
+  if (b.type_paie_id !== undefined && b.type_paie_id !== '' && b.type_paie_id !== o.type_paie_id) {
+    if (!isUuid(b.type_paie_id) || !(await q('SELECT 1 FROM types_paie WHERE id = $1 AND actif', [b.type_paie_id])).rowCount) throw bad('Type de paie inconnu.');
+    o.type_paie_id = b.type_paie_id;
+  }
+  if (!o.type_paie_id) o.type_paie_id = (await q(`SELECT id FROM types_paie WHERE base = 'jour' AND actif ORDER BY ordre LIMIT 1`)).rows[0]?.id ?? null;
   if (can(ctx, 'pointage', 'montants')) {
-    for (const k of ['tarif_jour', 'tarif_heure']) if (b[k] !== undefined && b[k] !== '') {
-      const n = money(b[k]); if (!Number.isFinite(n) || n < 0) throw bad('Tarif invalide.'); o[k] = n;
+    for (const k of ['tarif_jour', 'tarif_heure', 'salaire_mensuel', 'forfait']) if (b[k] !== undefined && b[k] !== '') {
+      const n = money(b[k]); if (!Number.isFinite(n) || n < 0) throw bad('Montant invalide.'); o[k] = n;
     }
   }
   return o;
 }
 terrainRouter.post('/chantiers/:id/ouvriers', need('pointage', 'ajouter'), wrap(async (req, res) => {
   const c = await chantierAccessible(req.ctx, req.params.id);
-  const o = lireOuvrier(req.ctx, req.body || {});
+  const b = { ...(req.body || {}) };
+  if (!b.type_paie_id && c.regle_pointage === 'heure') b.type_paie_id = (await q(`SELECT id FROM types_paie WHERE base = 'heure' AND actif ORDER BY ordre LIMIT 1`)).rows[0]?.id;
+  const o = await lireOuvrier(req.ctx, b);
   const equipe = await equipeDemandee(req.ctx, req.body?.equipe_id, c.id);
-  const r = (await q(`INSERT INTO ouvriers (nom, telephone, metier, chantier_id, tarif_jour, tarif_heure, equipe_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [o.nom, o.telephone, o.metier, c.id, o.tarif_jour, o.tarif_heure, equipe])).rows[0];
+  const r = (await q(`INSERT INTO ouvriers (nom, prenom, cin, telephone, metier, chantier_id, tarif_jour, tarif_heure, equipe_id, type_paie_id, salaire_mensuel, forfait)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+    [o.nom, o.prenom, o.cin, o.telephone, o.metier, c.id, o.tarif_jour, o.tarif_heure, equipe, o.type_paie_id, o.salaire_mensuel, o.forfait])).rows[0];
   await journaliser(req.ctx, { action: 'creation', entite: 'ouvrier', entiteId: r.id, libelle: `Ouvrier ${o.nom} ajouté au chantier ${c.nom}` });
   res.status(201).json(vueOuvrier(req.ctx, r));
 }));
@@ -56,11 +69,15 @@ terrainRouter.put('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (req,
   if (!isUuid(req.params.id)) throw notFound();
   const avant = (await q('SELECT * FROM ouvriers WHERE id = $1', [req.params.id])).rows[0];
   if (!avant || !voitChantier(req.ctx, avant.chantier_id) || (req.ctx.equipeRestreinte && avant.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
-  const o = lireOuvrier(req.ctx, req.body || {}, avant);
+  const o = await lireOuvrier(req.ctx, req.body || {}, avant);
   let chantierId = avant.chantier_id;
   if (req.body?.chantier_id && req.body.chantier_id !== avant.chantier_id) { await chantierAccessible(req.ctx, req.body.chantier_id); chantierId = req.body.chantier_id; }
-  await q('UPDATE ouvriers SET nom=$2, telephone=$3, metier=$4, tarif_jour=$5, tarif_heure=$6, actif=$7, chantier_id=$8 WHERE id=$1',
-    [avant.id, o.nom, o.telephone, o.metier, o.tarif_jour, o.tarif_heure, o.actif, chantierId]);
+  await q(`UPDATE ouvriers SET nom=$2, telephone=$3, metier=$4, tarif_jour=$5, tarif_heure=$6, actif=$7, chantier_id=$8,
+      prenom=$9, cin=$10, type_paie_id=$11, salaire_mensuel=$12, forfait=$13 WHERE id=$1`,
+    [avant.id, o.nom, o.telephone, o.metier, o.tarif_jour, o.tarif_heure, o.actif, chantierId, o.prenom, o.cin, o.type_paie_id, o.salaire_mensuel, o.forfait]);
+  if (chantierId !== avant.chantier_id) await q('UPDATE pieces_jointes SET chantier_id = $2 WHERE ouvrier_id = $1', [avant.id, chantierId]);
+  if (o.type_paie_id !== avant.type_paie_id || Number(avant.salaire_mensuel) !== o.salaire_mensuel || Number(avant.forfait) !== o.forfait)
+    await journaliser(req.ctx, { action: 'modification', entite: 'ouvrier', entiteId: avant.id, libelle: `Paie de ${o.nom} modifiée (type, salaire ou forfait)` });
   if (Number(avant.tarif_jour) !== o.tarif_jour || Number(avant.tarif_heure) !== o.tarif_heure)
     await journaliser(req.ctx, { action: 'modification', entite: 'ouvrier', entiteId: avant.id, libelle: `Tarif de ${o.nom} : ${dhs(avant.tarif_jour)} → ${dhs(o.tarif_jour)} par jour` });
   if (avant.actif !== o.actif)
@@ -73,10 +90,120 @@ terrainRouter.delete('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (r
   if (!isUuid(req.params.id)) throw notFound();
   const avant = (await q('SELECT * FROM ouvriers WHERE id = $1', [req.params.id])).rows[0];
   if (!avant || !voitChantier(req.ctx, avant.chantier_id) || (req.ctx.equipeRestreinte && avant.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
-  const n = (await q(`SELECT (SELECT count(*) FROM pointage_lignes WHERE ouvrier_id = $1) + (SELECT count(*) FROM paie_lignes WHERE ouvrier_id = $1) AS n`, [avant.id])).rows[0].n;
-  if (Number(n) > 0) throw bad(`${avant.nom} a déjà été pointé : retirez-le du chantier plutôt que de le supprimer, pour garder son historique.`);
+  const n = (await q(`SELECT (SELECT count(*) FROM pointage_lignes WHERE ouvrier_id = $1) + (SELECT count(*) FROM paie_lignes WHERE ouvrier_id = $1)
+    + (SELECT count(*) FROM avances WHERE ouvrier_id = $1) AS n`, [avant.id])).rows[0].n;
+  if (Number(n) > 0) throw bad(`${avant.nom} a déjà été pointé ou a reçu une avance : retirez-le du chantier plutôt que de le supprimer, pour garder son historique.`);
+  const docs = (await q('SELECT fichier FROM pieces_jointes WHERE ouvrier_id = $1', [avant.id])).rows;
   await q('DELETE FROM ouvriers WHERE id = $1', [avant.id]);
+  supprimerFichiers(docs);
   await journaliser(req.ctx, { action: 'suppression', entite: 'ouvrier', entiteId: avant.id, libelle: `Ouvrier ${avant.nom} supprimé` });
+  res.json({ ok: true });
+}));
+
+// ============================ Fiche ouvrier ============================
+async function ouvrierAccessible(ctx, id) {
+  if (!isUuid(id)) throw notFound();
+  const o = (await q('SELECT * FROM ouvriers WHERE id = $1', [id])).rows[0];
+  if (!o || !voitChantier(ctx, o.chantier_id) || (ctx.equipeRestreinte && o.equipe_id !== ctx.equipeRestreinte)) throw notFound();
+  return o;
+}
+// Fiche : identité, CIN et sa copie, type de paie, avances, historique de présence et de paie
+terrainRouter.get('/ouvriers/:id', need('pointage', 'voir'), wrap(async (req, res) => {
+  const o = await ouvrierAccessible(req.ctx, req.params.id);
+  const montants = can(req.ctx, 'pointage', 'montants');
+  const fiche = (await q(`SELECT o.*, e.nom AS equipe_nom, e.interne AS equipe_interne, c.nom AS chantier_nom, tp.libelle AS type_paie_libelle, tp.base AS type_paie_base
+    FROM ouvriers o JOIN equipes e ON e.id = o.equipe_id JOIN chantiers c ON c.id = o.chantier_id LEFT JOIN types_paie tp ON tp.id = o.type_paie_id WHERE o.id = $1`, [o.id])).rows[0];
+  fiche.documents = (await q('SELECT id, nom, type_mime, taille, cree_le FROM pieces_jointes WHERE ouvrier_id = $1 ORDER BY cree_le', [o.id])).rows;
+  fiche.presence = (await q(`SELECT count(*) FILTER (WHERE l.etat = 'present')::int AS presents, count(*) FILTER (WHERE l.etat = 'demi')::int AS demis,
+      count(*) FILTER (WHERE l.etat = 'absent')::int AS absents, max(p.jour) FILTER (WHERE l.etat <> 'absent') AS dernier_jour
+    FROM pointage_lignes l JOIN pointages p ON p.id = l.pointage_id WHERE l.ouvrier_id = $1`, [o.id])).rows[0];
+  if (montants) {
+    fiche.avances = (await q(`SELECT a.*, u.nom AS auteur_nom, pa.debut AS paie_debut, pa.fin AS paie_fin FROM avances a
+      LEFT JOIN utilisateurs u ON u.id = a.auteur_id LEFT JOIN paies pa ON pa.id = a.paie_id WHERE a.ouvrier_id = $1 ORDER BY a.date_avance DESC, a.cree_le DESC LIMIT 100`, [o.id])).rows;
+    fiche.avances_a_deduire = round2(fiche.avances.filter((a) => !a.paie_id).reduce((t, a) => t + Number(a.montant), 0));
+    fiche.paies = (await q(`SELECT pa.id, pa.debut, pa.fin, pa.statut, l.jours, l.heures, l.montant, l.forfait, l.avance, l.net, l.type_paie
+      FROM paie_lignes l JOIN paies pa ON pa.id = l.paie_id WHERE l.ouvrier_id = $1 ORDER BY pa.debut DESC LIMIT 24`, [o.id])).rows;
+  }
+  res.json(vueOuvrier(req.ctx, fiche));
+}));
+// Copie de la CIN (recto/verso) ou autre pièce d'identité : photos ou PDF
+terrainRouter.post('/ouvriers/:id/documents', need('pointage', 'ajouter'), avecFichiers('fichiers', 4), wrap(async (req, res) => {
+  const files = req.files || [];
+  try {
+    const o = await ouvrierAccessible(req.ctx, req.params.id);
+    if (!files.length) throw bad('Choisissez une photo ou un PDF de la CIN.');
+    if (files.some((f) => !/^image\/|application\/pdf/.test(f.mimetype))) throw bad('La copie de la CIN doit être une photo ou un PDF.');
+    const n = (await q('SELECT count(*)::int AS n FROM pieces_jointes WHERE ouvrier_id = $1', [o.id])).rows[0].n;
+    if (n + files.length > 6) throw bad('6 documents au maximum par ouvrier : supprimez-en un d\'abord.');
+    for (const f of files)
+      await q('INSERT INTO pieces_jointes (chantier_id, ouvrier_id, nom, type_mime, taille, fichier) VALUES ($1,$2,$3,$4,$5,$6)', [o.chantier_id, o.id, nomFichier(f), f.mimetype, f.size, f.filename]);
+    await journaliser(req.ctx, { action: 'modification', entite: 'ouvrier', entiteId: o.id, libelle: `Copie de pièce d'identité ajoutée pour ${o.nom}` });
+    res.status(201).json({ ok: true });
+  } catch (e) { supprimerFichiers(files); throw e; }
+}));
+terrainRouter.delete('/ouvriers/:id/documents/:doc', need('pointage', 'ajouter'), wrap(async (req, res) => {
+  const o = await ouvrierAccessible(req.ctx, req.params.id);
+  if (!isUuid(req.params.doc)) throw notFound();
+  const f = (await q('DELETE FROM pieces_jointes WHERE id = $1 AND ouvrier_id = $2 RETURNING fichier', [req.params.doc, o.id])).rows[0];
+  if (!f) throw notFound();
+  supprimerFichiers([f]);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'ouvrier', entiteId: o.id, libelle: `Copie de pièce d'identité supprimée pour ${o.nom}` });
+  res.json({ ok: true });
+}));
+
+// ---------------- Avances : versées à tout moment, déduites automatiquement à la paie suivante ----------------
+terrainRouter.post('/ouvriers/:id/avances', need('pointage', 'montants'), wrap(async (req, res) => {
+  const o = await ouvrierAccessible(req.ctx, req.params.id);
+  if (!can(req.ctx, 'pointage', 'ajouter')) throw forbidden();
+  const b = req.body || {};
+  const montant = money(b.montant);
+  if (!(montant > 0)) throw bad('Indiquez le montant de l\'avance.');
+  const date = b.date_avance || aujourdhui();
+  if (!isDate(date) || date > aujourdhui()) throw bad('Date de l\'avance invalide.');
+  const r = (await q('INSERT INTO avances (ouvrier_id, chantier_id, date_avance, montant, note, auteur_id) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *',
+    [o.id, o.chantier_id, date, montant, str(b.note, 200), req.ctx.id])).rows[0];
+  await journaliser(req.ctx, { action: 'creation', entite: 'avance', entiteId: r.id, libelle: `Avance de ${dhs(montant)} à ${o.nom}` });
+  res.status(201).json(r);
+}));
+terrainRouter.delete('/avances/:id', need('pointage', 'montants'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const a = (await q('SELECT a.*, o.nom FROM avances a JOIN ouvriers o ON o.id = a.ouvrier_id WHERE a.id = $1', [req.params.id])).rows[0];
+  if (!a) throw notFound();
+  await ouvrierAccessible(req.ctx, a.ouvrier_id);
+  if (!can(req.ctx, 'pointage', 'ajouter')) throw forbidden();
+  if (a.paie_id) throw bad('Cette avance est déjà déduite d\'une paie : annulez d\'abord la paie.');
+  if (a.report_de) throw bad('Ce report vient d\'une paie : annulez la paie pour le supprimer.');
+  await q('DELETE FROM avances WHERE id = $1', [a.id]);
+  await journaliser(req.ctx, { action: 'suppression', entite: 'avance', entiteId: a.id, libelle: `Avance de ${dhs(a.montant)} à ${a.nom} supprimée` });
+  res.json({ ok: true });
+}));
+
+// ---------------- Types de paie (Paramètres) ----------------
+const BASES_PAIE = ['jour', 'heure', 'mois', 'forfait'];
+terrainRouter.get('/types-paie', need('pointage', 'voir'), wrap(async (req, res) => {
+  res.json((await q(`SELECT t.*, (SELECT count(*)::int FROM ouvriers o WHERE o.type_paie_id = t.id AND o.actif) AS nb_ouvriers
+    FROM types_paie t WHERE t.actif OR $1 ORDER BY t.actif DESC, t.ordre, t.libelle`, [req.query.tous === '1'])).rows);
+}));
+function lireTypePaie(b) {
+  const libelle = str(b.libelle, 60); if (!libelle) throw bad('Indiquez le nom du type de paie.');
+  if (!BASES_PAIE.includes(b.base)) throw bad('Choisissez la base de calcul.');
+  return { libelle, base: b.base };
+}
+terrainRouter.post('/types-paie', need('parametres', 'modifier'), wrap(async (req, res) => {
+  const t = lireTypePaie(req.body || {});
+  const r = (await q('INSERT INTO types_paie (libelle, base, ordre) VALUES ($1,$2,(SELECT COALESCE(max(ordre),0)+1 FROM types_paie)) RETURNING *', [t.libelle, t.base])).rows[0];
+  await journaliser(req.ctx, { action: 'creation', entite: 'parametres', entiteId: r.id, libelle: `Type de paie « ${t.libelle} » créé` });
+  res.status(201).json(r);
+}));
+terrainRouter.put('/types-paie/:id', need('parametres', 'modifier'), wrap(async (req, res) => {
+  if (!isUuid(req.params.id)) throw notFound();
+  const avant = (await q('SELECT * FROM types_paie WHERE id = $1', [req.params.id])).rows[0]; if (!avant) throw notFound();
+  const b = req.body || {};
+  const t = lireTypePaie({ libelle: b.libelle ?? avant.libelle, base: b.base ?? avant.base });
+  const actif = b.actif === undefined ? avant.actif : !!b.actif;
+  if (!actif && (await q('SELECT 1 FROM ouvriers WHERE type_paie_id = $1 AND actif', [avant.id])).rowCount) throw bad('Des ouvriers actifs utilisent ce type : changez d\'abord leur type de paie.');
+  await q('UPDATE types_paie SET libelle = $2, base = $3, actif = $4 WHERE id = $1', [avant.id, t.libelle, t.base, actif]);
+  await journaliser(req.ctx, { action: 'modification', entite: 'parametres', entiteId: avant.id, libelle: `Type de paie « ${t.libelle} » ${actif ? 'modifié' : 'désactivé'}` });
   res.json({ ok: true });
 }));
 
@@ -117,7 +244,8 @@ terrainRouter.get('/chantiers/:id/pointage', need('pointage', 'voir'), wrap(asyn
   const jour = req.query.jour || aujourdhui();
   if (!isDate(jour)) throw bad('Date invalide.');
   const equipe = await equipeDemandee(req.ctx, req.query.equipe, c.id);
-  const ouvriers = (await q('SELECT * FROM ouvriers WHERE chantier_id = $1 AND equipe_id = $2 AND actif ORDER BY metier NULLS LAST, nom', [c.id, equipe])).rows.map((o) => vueOuvrier(req.ctx, o));
+  const ouvriers = (await q(`SELECT o.*, tp.base AS type_paie_base, tp.libelle AS type_paie_libelle FROM ouvriers o LEFT JOIN types_paie tp ON tp.id = o.type_paie_id
+    WHERE o.chantier_id = $1 AND o.equipe_id = $2 AND o.actif ORDER BY o.metier NULLS LAST, o.nom`, [c.id, equipe])).rows.map((o) => vueOuvrier(req.ctx, o));
   const recents = (await q(`SELECT jour, (SELECT count(*) FROM pointage_lignes l WHERE l.pointage_id = p.id AND l.etat <> 'absent')::int AS presents, valide_le IS NOT NULL AS valide, paie_id IS NOT NULL AS paye
     FROM pointages p WHERE chantier_id = $1 AND equipe_id = $2 ORDER BY jour DESC LIMIT 14`, [c.id, equipe])).rows;
   // Équipes pointables sur ce chantier (un compte d'équipe ne voit que la sienne) ; la paie ne concerne que l'équipe SOFAP
@@ -139,7 +267,8 @@ terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), 
   if (!Array.isArray(lignesIn) || !lignesIn.length) throw bad('Pointez au moins un ouvrier.');
   const equipe = await equipeDemandee(req.ctx, req.body?.equipe_id || req.query.equipe, c.id);
   const eq = (await q('SELECT id, nom, interne FROM equipes WHERE id = $1', [equipe])).rows[0];
-  const ouvriers = new Map((await q('SELECT * FROM ouvriers WHERE chantier_id = $1 AND equipe_id = $2', [c.id, equipe])).rows.map((o) => [o.id, o]));
+  const ouvriers = new Map((await q(`SELECT o.*, tp.base AS type_paie_base FROM ouvriers o LEFT JOIN types_paie tp ON tp.id = o.type_paie_id
+    WHERE o.chantier_id = $1 AND o.equipe_id = $2`, [c.id, equipe])).rows.map((o) => [o.id, o]));
   const vus = new Set();
   const lignes = lignesIn.map((l) => {
     const o = ouvriers.get(l.ouvrier_id);
@@ -147,11 +276,18 @@ terrainRouter.put('/chantiers/:id/pointage/:jour', need('pointage', 'ajouter'), 
     if (vus.has(o.id)) throw bad(`${o.nom} est pointé deux fois.`); vus.add(o.id);
     if (!['present', 'demi', 'absent'].includes(l.etat)) throw bad('État de présence invalide.');
     let heures = null, tarif = 0, montant = 0;
-    if (c.regle_pointage === 'journee') { tarif = Number(o.tarif_jour); montant = l.etat === 'present' ? tarif : l.etat === 'demi' ? tarif / 2 : 0; }
-    else if (c.regle_pointage === 'heure') {
-      heures = l.etat === 'absent' ? 0 : Number(l.heures ?? (l.etat === 'demi' ? 4 : 8));
-      if (!Number.isFinite(heures) || heures < 0 || heures > 16) throw bad(`Heures invalides pour ${o.nom}.`);
-      tarif = Number(o.tarif_heure); montant = heures * tarif;
+    if (c.regle_pointage !== 'tache') {
+      // Présence : journée (présent / demi) ou heures saisies ; le coût dépend du type de paie de l'ouvrier
+      if (c.regle_pointage === 'heure') {
+        heures = l.etat === 'absent' ? 0 : Number(l.heures ?? (l.etat === 'demi' ? 4 : 8));
+        if (!Number.isFinite(heures) || heures < 0 || heures > 16) throw bad(`Heures invalides pour ${o.nom}.`);
+      }
+      const jours = l.etat === 'absent' ? 0 : c.regle_pointage === 'heure' ? heures / 8 : l.etat === 'demi' ? 0.5 : 1;
+      const base = o.type_paie_base || (c.regle_pointage === 'heure' ? 'heure' : 'jour');
+      if (base === 'heure') { if (heures == null) heures = jours * 8; tarif = Number(o.tarif_heure); montant = heures * tarif; }
+      else if (base === 'mois') { tarif = round2(Number(o.salaire_mensuel) / 26); montant = jours * Number(o.salaire_mensuel) / 26; }
+      else if (base === 'forfait') { tarif = 0; montant = 0; }   // montant convenu, saisi à la paie
+      else { tarif = Number(o.tarif_jour); montant = jours * tarif; }
     } else {   // à la tâche : montant saisi par qui voit les montants
       montant = l.etat === 'absent' ? 0 : (can(req.ctx, 'pointage', 'montants') ? money(l.montant ?? 0) : 0);
       if (!Number.isFinite(montant) || montant < 0) throw bad(`Montant invalide pour ${o.nom}.`);
@@ -195,12 +331,13 @@ terrainRouter.post('/pointages/:id/valider', need('pointage', 'valider'), wrap(a
 // La paie concerne les ouvriers de l'équipe SOFAP ; les équipes prestataires sont payées sur leurs situations et factures.
 async function calculPaie(chantierId, debut, fin) {
   const interne = await equipeInterneId();
-  const rows = (await q(`SELECT o.id AS ouvrier_id, o.nom, o.metier,
+  const rows = (await q(`SELECT o.id AS ouvrier_id, o.nom, o.prenom, o.metier, tp.libelle AS type_paie, tp.base, o.forfait::float AS forfait_defaut,
       sum(CASE l.etat WHEN 'present' THEN 1 WHEN 'demi' THEN 0.5 ELSE 0 END)::float AS jours,
       COALESCE(sum(l.heures), 0)::float AS heures, sum(l.montant)::float AS montant,
-      count(*) FILTER (WHERE p.paie_id IS NOT NULL)::int AS deja_payes
-    FROM pointages p JOIN pointage_lignes l ON l.pointage_id = p.id JOIN ouvriers o ON o.id = l.ouvrier_id
-    WHERE p.chantier_id = $1 AND p.jour BETWEEN $2 AND $3 AND p.equipe_id = $4 GROUP BY o.id ORDER BY o.metier NULLS LAST, o.nom`, [chantierId, debut, fin, interne])).rows;
+      count(*) FILTER (WHERE p.paie_id IS NOT NULL)::int AS deja_payes,
+      (SELECT COALESCE(sum(a.montant), 0)::float FROM avances a WHERE a.ouvrier_id = o.id AND a.paie_id IS NULL AND a.date_avance <= $3) AS avances
+    FROM pointages p JOIN pointage_lignes l ON l.pointage_id = p.id JOIN ouvriers o ON o.id = l.ouvrier_id LEFT JOIN types_paie tp ON tp.id = o.type_paie_id
+    WHERE p.chantier_id = $1 AND p.jour BETWEEN $2 AND $3 AND p.equipe_id = $4 GROUP BY o.id, tp.id ORDER BY o.metier NULLS LAST, o.nom`, [chantierId, debut, fin, interne])).rows;
   const jours = (await q(`SELECT count(*)::int AS n, count(*) FILTER (WHERE paie_id IS NOT NULL)::int AS payes, count(*) FILTER (WHERE valide_le IS NULL)::int AS non_valides
     FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3 AND equipe_id = $4`, [chantierId, debut, fin, interne])).rows[0];
   return { lignes: rows, jours_pointes: jours.n, jours_deja_payes: jours.payes, jours_non_valides: jours.non_valides, total: round2(rows.reduce((s, r) => s + r.montant, 0)) };
@@ -217,7 +354,7 @@ terrainRouter.post('/chantiers/:id/paies', need('pointage', 'valider'), wrap(asy
   const c = await chantierAccessible(req.ctx, req.params.id);
   const { debut, fin } = req.body || {};
   if (!isDate(debut) || !isDate(fin) || fin < debut) throw bad('Période invalide.');
-  const avances = req.body.avances || {};
+  const forfaits = req.body.forfaits || {};
   const r = await tx(async (cl) => {
     const interne = await equipeInterneId();
     await cl.query('SELECT id FROM pointages WHERE chantier_id = $1 AND jour BETWEEN $2 AND $3 AND equipe_id = $4 FOR UPDATE', [c.id, debut, fin, interne]);
@@ -227,10 +364,26 @@ terrainRouter.post('/chantiers/:id/paies', need('pointage', 'valider'), wrap(asy
     let total = 0;
     const p = (await cl.query('INSERT INTO paies (chantier_id, debut, fin, auteur_id) VALUES ($1,$2,$3,$4) RETURNING id', [c.id, debut, fin, req.ctx.id])).rows[0];
     for (const l of calc.lignes) {
-      const avance = money(avances[l.ouvrier_id] || 0);
-      if (!Number.isFinite(avance) || avance < 0 || avance > l.montant) throw bad(`Avance invalide pour ${l.nom}.`);
-      const net = round2(l.montant - avance); total += net;
-      await cl.query('INSERT INTO paie_lignes (paie_id, ouvrier_id, jours, heures, montant, avance, net) VALUES ($1,$2,$3,$4,$5,$6,$7)', [p.id, l.ouvrier_id, l.jours, l.heures, l.montant, avance, net]);
+      // Forfait (ouvrier à la tâche) : montant convenu saisi à la clôture, proposé d'après sa fiche
+      let forfait = 0;
+      if (l.base === 'forfait') {
+        forfait = money(forfaits[l.ouvrier_id] ?? l.forfait_defaut ?? 0);
+        if (!Number.isFinite(forfait) || forfait < 0) throw bad(`Forfait invalide pour ${l.nom}.`);
+      }
+      const brut = round2(l.montant + forfait);
+      // Avances non déduites versées jusqu'à la fin de la période : retenues dans la limite du brut, le reste est reporté
+      const dues = (await cl.query('SELECT id, montant FROM avances WHERE ouvrier_id = $1 AND paie_id IS NULL AND date_avance <= $2 FOR UPDATE', [l.ouvrier_id, fin])).rows;
+      const totalDues = round2(dues.reduce((t, a) => t + Number(a.montant), 0));
+      const avance = Math.min(totalDues, brut);
+      if (dues.length) {
+        await cl.query('UPDATE avances SET paie_id = $2 WHERE id = ANY($1)', [dues.map((a) => a.id), p.id]);
+        if (totalDues - avance >= 0.01)
+          await cl.query(`INSERT INTO avances (ouvrier_id, chantier_id, date_avance, montant, note, auteur_id, report_de) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+            [l.ouvrier_id, c.id, fin, round2(totalDues - avance), `Reste d'avance reporté (paie du ${jj(debut)} au ${jj(fin)})`, req.ctx.id, p.id]);
+      }
+      const net = round2(brut - avance); total += net;
+      await cl.query('INSERT INTO paie_lignes (paie_id, ouvrier_id, jours, heures, montant, avance, net, type_paie, forfait) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+        [p.id, l.ouvrier_id, l.jours, l.heures, brut, avance, net, l.type_paie, forfait]);
     }
     total = round2(total);
     await cl.query('UPDATE paies SET total = $2 WHERE id = $1', [p.id, total]);
@@ -256,6 +409,8 @@ terrainRouter.delete('/paies/:id', need('pointage', 'valider'), wrap(async (req,
   await tx(async (cl) => {
     await cl.query(`DELETE FROM echeances WHERE objet_type = 'paie' AND objet_id = $1`, [p.id]);
     await cl.query('UPDATE pointages SET paie_id = NULL WHERE paie_id = $1', [p.id]);
+    await cl.query('DELETE FROM avances WHERE report_de = $1', [p.id]);
+    await cl.query('UPDATE avances SET paie_id = NULL WHERE paie_id = $1', [p.id]);
     await cl.query(`UPDATE messages SET resume = resume || '{"annule": true}'::jsonb WHERE objet_type = 'paie' AND objet_id = $1`, [p.id]);
     await cl.query('DELETE FROM paies WHERE id = $1', [p.id]);
   });
@@ -267,7 +422,7 @@ terrainRouter.get('/paies/:id', need('pointage', 'montants'), wrap(async (req, r
   if (!isUuid(req.params.id)) throw notFound();
   const p = (await q('SELECT p.*, c.nom AS chantier_nom FROM paies p JOIN chantiers c ON c.id = p.chantier_id WHERE p.id = $1', [req.params.id])).rows[0];
   if (!p || !voitChantier(req.ctx, p.chantier_id)) throw notFound();
-  p.lignes = (await q('SELECT l.*, o.nom, o.metier FROM paie_lignes l JOIN ouvriers o ON o.id = l.ouvrier_id WHERE paie_id = $1 ORDER BY o.metier NULLS LAST, o.nom', [p.id])).rows;
+  p.lignes = (await q('SELECT l.*, o.nom, o.prenom, o.metier FROM paie_lignes l JOIN ouvriers o ON o.id = l.ouvrier_id WHERE paie_id = $1 ORDER BY o.metier NULLS LAST, o.nom', [p.id])).rows;
   res.json(p);
 }));
 

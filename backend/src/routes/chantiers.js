@@ -296,7 +296,10 @@ chantiersRouter.post('/chantiers/:id/lu', wrap(async (req, res) => {
 // Fichier joint : seulement pour qui voit le chantier et le salon (lecture partielle prise en charge pour les vidéos)
 chantiersRouter.get('/fichiers/:id', wrap(async (req, res) => {
   if (!isUuid(req.params.id)) throw notFound();
-  const f = (await q(`SELECT pj.*, m.salon, m.equipe_id FROM pieces_jointes pj LEFT JOIN messages m ON m.id = pj.message_id WHERE pj.id = $1`, [req.params.id])).rows[0];
+  const f = (await q(`SELECT pj.*, m.salon, m.equipe_id, o.equipe_id AS ouvrier_equipe FROM pieces_jointes pj LEFT JOIN messages m ON m.id = pj.message_id
+    LEFT JOIN ouvriers o ON o.id = pj.ouvrier_id WHERE pj.id = $1`, [req.params.id])).rows[0];
+  // Copie de CIN d'un ouvrier : réservée à qui voit le pointage (et, pour un compte d'équipe, à ses propres ouvriers)
+  if (f?.ouvrier_id && (!can(req.ctx, 'pointage', 'voir') || (req.ctx.equipeRestreinte && f.ouvrier_equipe !== req.ctx.equipeRestreinte))) throw notFound('Fichier introuvable.');
   if (!f || !voitChantier(req.ctx, f.chantier_id) || (f.salon && (!voitMessageEquipe(req.ctx, f.salon, f.equipe_id)
     || (f.salon === 'equipe' ? !voitSalonsEquipe(req.ctx) : !can(req.ctx, f.salon, 'voir'))))) throw notFound('Fichier introuvable.');
   const p = cheminFichier(f.fichier);
