@@ -7,12 +7,43 @@
         <button v-if="chantierId && can('echeances', 'ajouter') && can('echeances', 'montants')" class="btn or" @click="edition = { sens: 'payer', type: 'fournisseur', date_echeance: aujourdhui() }"><Icone nom="plus" />Échéance</button>
       </div>
     </div>
-    <div v-if="totaux.payer || totaux.encaisser" class="grille g3" style="gap: 10px">
+    <!-- Vue mensuelle : prévu, réglé, reste à payer / à encaisser, mois passés et à venir -->
+    <template v-if="onglet === 'mois' && mensuel">
+      <div class="grille g4" style="gap: 10px">
+        <div class="carte" style="padding: 12px 14px; background: var(--fond); border: 0"><div class="petit">Payé</div><b class="nb">{{ dhs(mensuel.totaux.payer_regle) }}</b></div>
+        <div class="carte" style="padding: 12px 14px; background: var(--rouge-fond); border: 0"><div class="petit">Reste à payer</div><b class="nb">{{ dhs(mensuel.totaux.payer_reste) }}</b></div>
+        <div class="carte" style="padding: 12px 14px; background: var(--vert-fond); border: 0"><div class="petit">Encaissé</div><b class="nb">{{ dhs(mensuel.totaux.encaisser_regle) }}</b></div>
+        <div class="carte" style="padding: 12px 14px; background: var(--fond); border: 0"><div class="petit">Reste à encaisser</div><b class="nb">{{ dhs(mensuel.totaux.encaisser_reste) }}</b></div>
+      </div>
+      <div class="defile" style="border-radius: 12px">
+        <table class="tableau mensuel" style="min-width: 760px">
+          <thead>
+            <tr><th rowspan="2">Mois</th><th colspan="3" class="c">À payer</th><th colspan="3" class="c">À encaisser</th><th rowspan="2" class="d">Solde du mois</th></tr>
+            <tr><th class="d">Prévu</th><th class="d">Payé</th><th class="d">Reste</th><th class="d">Prévu</th><th class="d">Encaissé</th><th class="d">Reste</th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="m in moisAffiches" :key="m.mois" :class="{ courant: m.mois === mensuel.aujourdhui, passe: m.mois < mensuel.aujourdhui, choisi: m.mois === moisSel, sans: !m.nb }"
+              :style="{ cursor: m.nb ? 'pointer' : 'default' }" @click="m.nb && choisirMois(m.mois)">
+              <td><b>{{ libMois(m.mois) }}</b><span v-if="m.mois === mensuel.aujourdhui" class="pastille or" style="margin-left: 6px">ce mois</span>
+                <span v-if="m.nb_retard" class="pastille rouge" style="margin-left: 6px">{{ m.nb_retard }} en retard</span></td>
+              <td class="d nb">{{ m.payer_prevu ? nombre(m.payer_prevu, 0) : '—' }}</td><td class="d nb vert-t">{{ m.payer_regle ? nombre(m.payer_regle, 0) : '—' }}</td>
+              <td class="d nb"><b>{{ m.payer_reste ? nombre(m.payer_reste, 0) : '—' }}</b></td>
+              <td class="d nb">{{ m.encaisser_prevu ? nombre(m.encaisser_prevu, 0) : '—' }}</td><td class="d nb vert-t">{{ m.encaisser_regle ? nombre(m.encaisser_regle, 0) : '—' }}</td>
+              <td class="d nb"><b>{{ m.encaisser_reste ? nombre(m.encaisser_reste, 0) : '—' }}</b></td>
+              <td class="d nb" :class="solde(m) < 0 ? 'rouge-t' : ''">{{ m.nb ? (solde(m) > 0 ? '+ ' : '') + nombre(solde(m), 0) : '' }}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="entre discret petit" style="flex-wrap: wrap; gap: 8px"><span>Solde du mois = reste à encaisser − reste à payer. Cliquez sur un mois pour voir ses échéances.</span>
+        <label class="ligne" style="gap: 6px"><input v-model="tousMois" type="checkbox">Afficher les mois sans échéance (12 mois à venir)</label></div>
+      <h3 v-if="moisSel" style="margin: 4px 0 0">Échéances de {{ libMois(moisSel) }}</h3>
+    </template>
+    <div v-if="onglet !== 'mois' && (totaux.payer || totaux.encaisser)" class="grille g3" style="gap: 10px">
       <div class="carte" style="padding: 12px 14px; background: var(--rouge-fond); border: 0"><div class="petit">En retard</div><b class="nb">{{ dhs(totaux.retard) }}</b></div>
       <div class="carte" style="padding: 12px 14px; background: var(--fond); border: 0"><div class="petit">À payer (à venir)</div><b class="nb">{{ dhs(totaux.payer) }}</b></div>
       <div class="carte" style="padding: 12px 14px; background: var(--vert-fond); border: 0"><div class="petit">À encaisser</div><b class="nb">{{ dhs(totaux.encaisser) }}</b></div>
     </div>
-    <div v-if="!liste.length" class="vide" style="padding: 18px">Aucune échéance {{ onglet === 'reglee' ? 'réglée' : 'à venir' }}.</div>
+    <div v-if="!liste.length && onglet !== 'mois'" class="vide" style="padding: 18px">Aucune échéance {{ onglet === 'reglee' ? 'réglée' : 'à venir' }}.</div>
     <div v-for="e in liste" :key="e.id" class="echeance" :class="{ retard: e.en_retard, encaisser: e.sens === 'encaisser' }">
       <div class="date"><b>{{ jour(e) }}</b><span>{{ mois(e) }}</span></div>
       <div style="flex: 1; min-width: 0">
@@ -74,13 +105,13 @@
 import { ref, computed, watch, onMounted } from 'vue';
 import { api, qs } from '../api.js';
 import { can, toast, confirmDialog, state } from '../store.js';
-import { dhs, jj, aujourdhui } from '../utils.js';
+import { dhs, jj, nombre, aujourdhui } from '../utils.js';
 import Icone from './Icone.vue';
 const props = defineProps({ chantierId: String, titre: { type: String, default: 'Échéances' } });
 const emit = defineEmits(['change']);
 const TYPES = { fournisseur: 'Fournisseur', paie: 'Paie des ouvriers', decompte: 'Décompte client', caution: 'Caution', impot: 'Impôts et taxes', autre: 'Autre' };
 const MODES = ['chèque', 'traite', 'virement', 'espèces', 'effet'];
-const ONGLETS = [{ code: 'a_venir', libelle: 'À venir' }, { code: 'reglee', libelle: 'Réglées' }];
+const ONGLETS = [{ code: 'a_venir', libelle: 'À venir' }, { code: 'reglee', libelle: 'Réglées' }, ...(can('echeances', 'montants') ? [{ code: 'mois', libelle: 'Par mois' }] : [])];
 const onglet = ref('a_venir'), liste = ref([]), edition = ref(null), erreur = ref('');
 const jour = (e) => new Date((e.statut === 'reglee' ? e.reglee_le : e.date_echeance) + 'T12:00:00').getDate();
 const mois = (e) => new Date((e.statut === 'reglee' ? e.reglee_le : e.date_echeance) + 'T12:00:00').toLocaleDateString('fr-FR', { month: 'short' });
@@ -91,7 +122,20 @@ const totaux = computed(() => {
   for (const e of liste.value) { if (e.montant == null) continue; if (e.en_retard && e.sens === 'payer') t.retard += e.montant; else if (e.sens === 'payer') t.payer += e.montant; else t.encaisser += e.montant; }
   return t;
 });
-async function charger() { liste.value = await api.get('/echeances' + qs({ chantier: props.chantierId, statut: onglet.value })).catch(() => []); }
+const mensuel = ref(null), moisSel = ref('');
+const libMois = (m) => { const t = new Date(m + '-01T12:00:00').toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }); return t.charAt(0).toUpperCase() + t.slice(1); };
+const solde = (m) => m.encaisser_reste - m.payer_reste;
+const tousMois = ref(false);
+const moisAffiches = computed(() => (mensuel.value?.mois || []).filter((m) => tousMois.value || m.nb || m.mois === mensuel.value.aujourdhui));
+async function choisirMois(m) { moisSel.value = moisSel.value === m ? '' : m; await charger(); }
+async function charger() {
+  if (onglet.value === 'mois') {
+    mensuel.value = await api.get('/echeances/mensuel' + qs({ chantier: props.chantierId })).catch(() => null);
+    liste.value = moisSel.value ? await api.get('/echeances' + qs({ chantier: props.chantierId, mois: moisSel.value })).catch(() => []) : [];
+    return;
+  }
+  liste.value = await api.get('/echeances' + qs({ chantier: props.chantierId, statut: onglet.value })).catch(() => []);
+}
 async function enregistrer() {
   erreur.value = '';
   try {
@@ -131,4 +175,11 @@ onMounted(charger); watch(onglet, charger); watch(() => state.version, charger);
 .echeance .date span { font-size: 11px; text-transform: uppercase; color: var(--texte-2); }
 .echeance.retard .date { background: var(--rouge-fond); color: var(--rouge-encre); }
 .echeance.encaisser .date { background: var(--vert-fond); }
+.mensuel th.c { text-align: center; }
+.mensuel tr.passe td { color: var(--texte-2); }
+.mensuel tr.courant td { background: var(--or-fond); }
+.mensuel tr.choisi td { box-shadow: inset 0 -2px 0 var(--or); }
+.mensuel tr.sans td { opacity: 0.55; }
+.vert-t { color: var(--vert-encre); }
+.rouge-t { color: var(--rouge); font-weight: 700; }
 </style>

@@ -500,12 +500,44 @@ terrainRouter.get('/echeances', need('echeances', 'voir'), wrap(async (req, res)
   const [w, p] = filtreChantiers(req.ctx, 'e.chantier_id');
   const params = [...p]; let where = w;
   if (req.query.chantier) { if (!isUuid(req.query.chantier)) throw bad('Chantier invalide.'); params.push(req.query.chantier); where += ` AND e.chantier_id = $${params.length}`; }
+  if (req.query.mois) {   // échéances d'un mois (vue mensuelle), réglées comprises
+    if (!/^\d{4}-\d{2}$/.test(req.query.mois)) throw bad('Mois invalide.');
+    params.push(req.query.mois + '-01'); where += ` AND date_trunc('month', e.date_echeance) = $${params.length}::date`;
+  }
   if (req.query.statut === 'a_venir') where += ` AND e.statut = 'a_venir'`;
   else if (req.query.statut === 'reglee') where += ` AND e.statut = 'reglee'`;
   else where += ` AND e.statut <> 'annulee'`;
   const rows = (await q(`SELECT e.*, c.nom AS chantier_nom FROM echeances e JOIN chantiers c ON c.id = e.chantier_id WHERE ${where}
     ORDER BY (e.statut = 'a_venir') DESC, CASE WHEN e.statut = 'a_venir' THEN e.date_echeance END ASC, e.reglee_le DESC NULLS LAST LIMIT 300`, params)).rows;
   res.json(rows.map((e) => vueEcheance(req.ctx, e)));
+}));
+
+// Vue mensuelle de l'échéancier : par mois d'échéance, prévu / réglé / reste, à payer et à encaisser.
+// Couvre les mois passés qui ont encore du reste (retards) et les mois à venir.
+terrainRouter.get('/echeances/mensuel', need('echeances', 'montants'), wrap(async (req, res) => {
+  const [w, p] = filtreChantiers(req.ctx, 'e.chantier_id');
+  const params = [...p]; let where = w + ` AND e.statut <> 'annulee'`;
+  if (req.query.chantier) { if (!isUuid(req.query.chantier)) throw bad('Chantier invalide.'); params.push(req.query.chantier); where += ` AND e.chantier_id = $${params.length}`; }
+  const nb = Math.min(Math.max(Number(req.query.mois_futurs) || 12, 1), 36);
+  params.push(nb);
+  const rows = (await q(`
+    WITH bornes AS (
+      SELECT LEAST(date_trunc('month', now())::date - interval '5 months',
+                   COALESCE((SELECT date_trunc('month', min(e.date_echeance)) FROM echeances e WHERE ${where} AND e.statut = 'a_venir'), now())) AS debut,
+             date_trunc('month', now())::date + make_interval(months => $${params.length}) AS fin),
+    mois AS (SELECT generate_series(date_trunc('month', (SELECT debut FROM bornes)), (SELECT fin FROM bornes), interval '1 month')::date AS mois)
+    SELECT to_char(m.mois, 'YYYY-MM') AS mois,
+      COALESCE(sum(e.montant) FILTER (WHERE e.sens = 'payer'), 0)::float AS payer_prevu,
+      COALESCE(sum(e.montant) FILTER (WHERE e.sens = 'payer' AND e.statut = 'reglee'), 0)::float AS payer_regle,
+      COALESCE(sum(e.montant) FILTER (WHERE e.sens = 'payer' AND e.statut = 'a_venir'), 0)::float AS payer_reste,
+      COALESCE(sum(e.montant) FILTER (WHERE e.sens = 'encaisser'), 0)::float AS encaisser_prevu,
+      COALESCE(sum(e.montant) FILTER (WHERE e.sens = 'encaisser' AND e.statut = 'reglee'), 0)::float AS encaisser_regle,
+      COALESCE(sum(e.montant) FILTER (WHERE e.sens = 'encaisser' AND e.statut = 'a_venir'), 0)::float AS encaisser_reste,
+      count(e.id)::int AS nb, count(e.id) FILTER (WHERE e.statut = 'a_venir' AND e.date_echeance < CURRENT_DATE)::int AS nb_retard
+    FROM mois m LEFT JOIN echeances e ON date_trunc('month', e.date_echeance) = m.mois AND ${where}
+    GROUP BY m.mois ORDER BY m.mois`, params)).rows;
+  const t = rows.reduce((a, r) => { for (const k of ['payer_prevu', 'payer_regle', 'payer_reste', 'encaisser_prevu', 'encaisser_regle', 'encaisser_reste']) a[k] = round2((a[k] || 0) + r[k]); return a; }, {});
+  res.json({ mois: rows, totaux: t, aujourdhui: aujourdhui().slice(0, 7) });
 }));
 
 function lireEcheance(b, avant = {}) {
