@@ -10,6 +10,7 @@
       <RouterLink v-if="can('clients', 'voir')" to="/clients"><Icone nom="clients" :taille="22" />Clients</RouterLink>
       <RouterLink v-if="can('fournisseurs', 'voir')" to="/fournisseurs"><Icone nom="fournisseurs" :taille="22" />Fournisseurs</RouterLink>
       <RouterLink v-if="can('banque', 'voir')" to="/banque"><Icone nom="banque" :taille="22" />Banque</RouterLink>
+      <RouterLink v-if="can('caisse', 'voir')" to="/caisse"><Icone nom="caisse" :taille="22" />Caisse</RouterLink>
       <RouterLink v-if="can('depot', 'voir')" to="/depot"><Icone nom="depot" :taille="22" />Dépôt</RouterLink>
       <RouterLink v-if="can('equipes', 'voir') || state.me.equipeRestreinte" to="/equipes"><Icone nom="equipe" :taille="22" />Équipes</RouterLink>
       <RouterLink v-if="can('utilisateurs', 'voir')" to="/equipe"><Icone nom="utilisateurs" :taille="22" />Utilisateurs</RouterLink>

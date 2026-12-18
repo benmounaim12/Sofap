@@ -4,7 +4,7 @@ import { forbidden, notFound, isUuid } from './util.js';
 export const SALONS = ['pointage', 'echeances', 'gasoil', 'factures', 'travaux', 'plans', 'etudes', 'decomptes', 'budget', 'pv'];
 export const SALON_LIBELLES = { pointage: 'Pointage', echeances: 'Échéances', gasoil: 'Gasoil', factures: 'Factures', travaux: 'Travaux',
   plans: 'Plans', etudes: 'Études techniques', decomptes: 'Décomptes', budget: 'Budget et stock', pv: 'PV de réunion', equipe: 'Équipe' };
-export const ADMIN_MODULES = ['chantiers', 'equipes', 'depot', 'clients', 'fournisseurs', 'banque', 'utilisateurs', 'roles', 'journal', 'parametres'];
+export const ADMIN_MODULES = ['chantiers', 'equipes', 'depot', 'clients', 'fournisseurs', 'banque', 'caisse', 'utilisateurs', 'roles', 'journal', 'parametres'];
 export const MODULES = [...SALONS, ...ADMIN_MODULES];
 export const ACTIONS = ['voir', 'tous', 'ajouter', 'modifier', 'valider', 'montants', 'supprimer'];
 

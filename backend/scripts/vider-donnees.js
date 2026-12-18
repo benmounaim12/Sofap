@@ -2,7 +2,7 @@
 //
 // CONSERVÉ : comptes utilisateurs (sauf les comptes de démonstration @demo.sofap.ma), rôles et droits,
 //            informations de la société, équipes (SOFAP et sous-traitants) et leur fiche fournisseur,
-//            types de paie, rôles des ouvriers, postes de budget par défaut.
+//            types de paie, rôles des ouvriers, postes de budget par défaut, catégories du registre de caisse.
 // SUPPRIMÉ : chantiers, clients, projets, fournisseurs (hors équipes), factures, échéances, banque, dépôt,
 //            ouvriers, pointages, paies, avances, gasoil, PV et tâches, messages, journal, fichiers envoyés.
 //
@@ -15,7 +15,7 @@ import { UPLOAD_DIR } from '../src/uploads.js';
 import { migrate } from './migrate.js';
 
 const GARDER = new Set(['schema_migrations', 'roles', 'permissions', 'role_permissions', 'utilisateurs', 'parametres_societe',
-  'equipes', 'fournisseurs', 'types_paie', 'metiers', 'postes_modele']);
+  'equipes', 'fournisseurs', 'types_paie', 'metiers', 'postes_modele', 'caisse_categories', 'caisse_ouverture']);
 
 async function main() {
   const confirmer = process.argv.includes('--confirmer');
@@ -43,6 +43,8 @@ async function main() {
     await c.query(`TRUNCATE ${aVider.map((t) => `"${t}"`).join(', ')} RESTART IDENTITY`);
     await c.query('DELETE FROM fournisseurs f WHERE NOT EXISTS (SELECT 1 FROM equipes e WHERE e.fournisseur_id = f.id)');
     await c.query(`DELETE FROM utilisateurs WHERE email LIKE '%@demo.sofap.ma'`);
+    // Registre de caisse : catégories gardées, solde d'ouverture remis à zéro à la date du jour
+    if (tables.includes('caisse_ouverture')) await c.query('UPDATE caisse_ouverture SET solde = 0, date_ouverture = current_date');
     await c.query('COMMIT');
   } catch (e) { await c.query('ROLLBACK'); throw e; } finally { c.release(); }
 
