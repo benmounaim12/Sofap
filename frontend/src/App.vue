@@ -2,21 +2,14 @@
   <div v-if="!state.ready" class="vide">Chargement…</div>
   <Login v-else-if="!state.me" />
   <div v-else class="coquille">
-    <nav class="rail" aria-label="Menu principal">
-      <img class="marque" src="/sofap-icone.png" alt="SOFAP">
-      <RouterLink to="/" :class="{ 'router-link-active': ['mur', 'chantier', 'chantier-equipe'].includes($route.name) }"><Icone nom="chantiers" :taille="22" />Chantiers</RouterLink>
-      <RouterLink v-if="can('factures', 'voir')" to="/factures"><Icone nom="factures" :taille="22" />Factures</RouterLink>
-      <RouterLink v-if="can('echeances', 'voir')" to="/echeances"><Icone nom="echeances" :taille="22" />Échéances</RouterLink>
-      <RouterLink v-if="can('clients', 'voir')" to="/clients"><Icone nom="clients" :taille="22" />Clients</RouterLink>
-      <RouterLink v-if="can('fournisseurs', 'voir')" to="/fournisseurs"><Icone nom="fournisseurs" :taille="22" />Fournisseurs</RouterLink>
-      <RouterLink v-if="can('banque', 'voir')" to="/banque"><Icone nom="banque" :taille="22" />Banque</RouterLink>
-      <RouterLink v-if="can('caisse', 'voir')" to="/caisse"><Icone nom="caisse" :taille="22" />Caisse</RouterLink>
-      <RouterLink v-if="can('rh', 'voir')" to="/rh"><Icone nom="rh" :taille="22" />RH</RouterLink>
-      <RouterLink v-if="can('depot', 'voir')" to="/depot"><Icone nom="depot" :taille="22" />Dépôt</RouterLink>
-      <RouterLink v-if="can('equipes', 'voir') || state.me.equipeRestreinte" to="/equipes"><Icone nom="equipe" :taille="22" />Équipes</RouterLink>
-      <RouterLink v-if="can('utilisateurs', 'voir')" to="/equipe"><Icone nom="utilisateurs" :taille="22" />Utilisateurs</RouterLink>
-      <RouterLink v-if="can('parametres', 'voir') || can('journal', 'voir')" to="/parametres"><Icone nom="reglages" :taille="22" />Réglages</RouterLink>
-      <a class="bas" href="#" @click.prevent="sortir"><Icone nom="sortie" :taille="22" />Sortir</a>
+    <nav class="rail" :class="{ replie }" aria-label="Menu principal">
+      <div class="rail-tete"><img class="marque" src="/sofap-icone.png" alt="SOFAP">
+        <button type="button" class="rail-replier" :aria-label="replie ? 'Déplier le menu' : 'Replier le menu'" :title="replie ? 'Déplier le menu' : 'Replier le menu'" @click="basculerMenu">{{ replie ? '»' : '«' }}</button></div>
+      <template v-for="g in menu" :key="g.titre">
+        <div class="rail-groupe">{{ g.titre }}</div>
+        <RouterLink v-for="l in g.liens" :key="l.to" :to="l.to" :title="l.libelle" :class="{ 'router-link-active': l.actif && l.actif($route) }"><Icone :nom="l.icone" :taille="19" /><span>{{ l.libelle }}</span></RouterLink>
+      </template>
+      <a class="bas" href="#" title="Sortir" @click.prevent="sortir"><Icone nom="sortie" :taille="19" /><span>Sortir</span></a>
     </nav>
     <div class="principal">
       <header class="entete">
@@ -53,7 +46,7 @@
 </template>
 
 <script setup>
-import { onMounted, watch } from 'vue';
+import { onMounted, watch, computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { state, can } from './store.js';
 import { api } from './api.js';
@@ -61,6 +54,24 @@ import Login from './pages/Login.vue';
 import Icone from './components/Icone.vue';
 
 const router = useRouter();
+// Menu latéral groupé : tous les onglets tiennent à l'écran ; il peut être replié en icônes (choix mémorisé)
+const lire = () => { try { return localStorage.getItem('sofap-menu-replie') === '1'; } catch { return false; } };
+const replie = ref(lire());
+function basculerMenu() { replie.value = !replie.value; try { localStorage.setItem('sofap-menu-replie', replie.value ? '1' : '0'); } catch { /* navigateur sans stockage */ } }
+const menu = computed(() => {
+  if (!state.me) return [];
+  const L = (cond, to, libelle, icone, actif) => (cond ? { to, libelle, icone, actif } : null);
+  const groupes = [
+    { titre: 'Chantiers', liens: [L(true, '/', 'Chantiers', 'chantiers', (r) => ['mur', 'chantier', 'chantier-equipe'].includes(r.name)),
+      L(can('equipes', 'voir') || state.me.equipeRestreinte, '/equipes', 'Équipes', 'equipe'), L(can('depot', 'voir'), '/depot', 'Dépôt', 'depot')] },
+    { titre: 'Achats et finances', liens: [L(can('factures', 'voir'), '/factures', 'Factures', 'factures'), L(can('echeances', 'voir'), '/echeances', 'Échéances', 'echeances'),
+      L(can('fournisseurs', 'voir'), '/fournisseurs', 'Fournisseurs', 'fournisseurs'), L(can('clients', 'voir'), '/clients', 'Clients', 'clients'),
+      L(can('banque', 'voir'), '/banque', 'Banque', 'banque'), L(can('caisse', 'voir'), '/caisse', 'Caisse', 'caisse')] },
+    { titre: 'Personnel', liens: [L(can('rh', 'voir'), '/rh', 'RH et paie', 'rh')] },
+    { titre: 'Administration', liens: [L(can('utilisateurs', 'voir'), '/equipe', 'Utilisateurs', 'utilisateurs'), L(can('parametres', 'voir') || can('journal', 'voir'), '/parametres', 'Réglages', 'reglages')] },
+  ];
+  return groupes.map((g) => ({ ...g, liens: g.liens.filter(Boolean) })).filter((g) => g.liens.length);
+});
 onMounted(async () => {
   try { state.me = await api.get('/auth/me'); } catch { state.me = null; }
   state.ready = true;
