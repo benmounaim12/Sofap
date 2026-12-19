@@ -5,6 +5,7 @@ import { q } from '../db.js';
 import { wrap, bad, notFound, str, isUuid, isDate, money, round2 } from '../util.js';
 import { need, voitChantier } from '../perms.js';
 import { journaliser, dhs, jj } from '../audit.js';
+import { controlerReglementPaie } from './rh.js';
 
 export const caisseRouter = Router();
 const MODES = ['especes', 'cheque', 'virement', 'effet'];
@@ -49,7 +50,7 @@ caisseRouter.get('/caisse', need('caisse', 'voir'), wrap(async (req, res) => {
   });
 }));
 
-async function lireEcriture(ctx, b) {
+async function lireEcriture(ctx, b, editId = null) {
   const ouv = await ouverture();
   const sens = b.sens === 'recette' ? 'recette' : b.sens === 'depense' ? 'depense' : null;
   if (!sens) throw bad('Choisissez recette ou dépense.');
@@ -77,10 +78,16 @@ async function lireEcriture(ctx, b) {
       poste = b.poste_id;
     }
   }
+  // Règlement d'une paie RH validée (salaire, CNSS, IR, CIMR) : frais généraux, la charge est déjà comptée à la validation de la paie
+  const rh = await controlerReglementPaie({ ...b, sens }, montant, editId);
+  if (rh.rh_paie_id) {
+    chantier = null; poste = null;
+    if (!categorie) categorie = (await q(`SELECT id FROM caisse_categories WHERE sens = 'depense' AND lower(libelle) = lower('Salaires du personnel et charges sociales')`)).rows[0]?.id || null;
+  }
   return { date_ecriture: b.date_ecriture, libelle, sens, montant, mode, reference: str(b.reference, 60), categorie_id: categorie, tiers: str(b.tiers, 200), remarque: str(b.remarque, 500),
-    chantier_id: chantier, poste_id: sens === 'depense' ? poste : null };
+    chantier_id: chantier, poste_id: sens === 'depense' ? poste : null, ...rh };
 }
-const CHAMPS = ['date_ecriture', 'libelle', 'sens', 'montant', 'mode', 'reference', 'categorie_id', 'tiers', 'remarque', 'chantier_id', 'poste_id'];
+const CHAMPS = ['date_ecriture', 'libelle', 'sens', 'montant', 'mode', 'reference', 'categorie_id', 'tiers', 'remarque', 'chantier_id', 'poste_id', 'rh_paie_id', 'rh_poste', 'rh_bulletin_id'];
 
 caisseRouter.post('/caisse', need('caisse', 'ajouter'), wrap(async (req, res) => {
   const e = await lireEcriture(req.ctx, req.body || {});
@@ -133,7 +140,7 @@ async function ecritureModifiable(id) {
 }
 caisseRouter.put('/caisse/:id', need('caisse', 'modifier'), wrap(async (req, res) => {
   const avant = await ecritureModifiable(req.params.id);
-  const e = await lireEcriture(req.ctx, req.body || {});
+  const e = await lireEcriture(req.ctx, req.body || {}, avant.id);
   await q(`UPDATE caisse_ecritures SET ${CHAMPS.map((k, i) => `${k} = $${i + 2}`).join(', ')}, modifie_par = $${CHAMPS.length + 2}, modifie_le = now() WHERE id = $1`,
     [avant.id, ...CHAMPS.map((k) => e[k]), req.ctx.id]);
   await journaliser(req.ctx, { action: 'modification', entite: 'caisse', entiteId: avant.id,

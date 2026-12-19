@@ -92,7 +92,7 @@ terrainRouter.delete('/ouvriers/:id', need('pointage', 'ajouter'), wrap(async (r
   const avant = (await q('SELECT * FROM ouvriers WHERE id = $1', [req.params.id])).rows[0];
   if (!avant || !voitChantier(req.ctx, avant.chantier_id) || (req.ctx.equipeRestreinte && avant.equipe_id !== req.ctx.equipeRestreinte)) throw notFound();
   const n = (await q(`SELECT (SELECT count(*) FROM pointage_lignes WHERE ouvrier_id = $1) + (SELECT count(*) FROM paie_lignes WHERE ouvrier_id = $1)
-    + (SELECT count(*) FROM avances WHERE ouvrier_id = $1) AS n`, [avant.id])).rows[0].n;
+    + (SELECT count(*) FROM avances WHERE ouvrier_id = $1) + (SELECT count(*) FROM rh_bulletins WHERE ouvrier_id = $1) AS n`, [avant.id])).rows[0].n;
   if (Number(n) > 0) throw bad(`${avant.nom} a déjà été pointé ou a reçu une avance : retirez-le du chantier plutôt que de le supprimer, pour garder son historique.`);
   const docs = (await q('SELECT fichier FROM pieces_jointes WHERE ouvrier_id = $1', [avant.id])).rows;
   await q('DELETE FROM ouvriers WHERE id = $1', [avant.id]);

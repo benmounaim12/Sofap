@@ -20,6 +20,7 @@ const routes = [
   { path: '/fournisseurs', name: 'fournisseurs', component: () => import('./pages/Fournisseurs.vue'), meta: { droit: ['fournisseurs', 'voir'] } },
   { path: '/fournisseurs/:id', name: 'fournisseur', component: () => import('./pages/Fournisseur.vue'), props: true, meta: { droit: ['fournisseurs', 'voir'] } },
   { path: '/banque', name: 'banque', component: () => import('./pages/Banque.vue'), meta: { droit: ['banque', 'voir'] } },
+  { path: '/rh', name: 'rh', component: () => import('./pages/RH.vue'), meta: { droit: ['rh', 'voir'] } },
   { path: '/caisse', name: 'caisse', component: () => import('./pages/Caisse.vue'), meta: { droit: ['caisse', 'voir'] } },
   { path: '/depot', name: 'depot', component: () => import('./pages/Depot.vue'), meta: { droit: ['depot', 'voir'] } },
   { path: '/equipe', name: 'equipe', component: () => import('./pages/Equipe.vue'), meta: { droit: ['utilisateurs', 'voir'] } },

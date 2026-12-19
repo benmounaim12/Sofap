@@ -54,6 +54,7 @@
             <td><b>{{ e.libelle }}</b><div class="puces">
               <span class="pastille" :class="e.chantier_id ? '' : 'or'">{{ e.chantier_nom || 'Frais généraux' }}<template v-if="e.poste_libelle"> · {{ e.poste_libelle }}</template></span>
               <span v-if="e.categorie" class="pastille">{{ e.categorie }}</span>
+              <span v-if="e.rh_paie_id" class="pastille or">Règlement de paie</span>
               <span v-if="e.tiers" class="pastille">{{ e.tiers }}</span>
               <span v-if="e.mode !== 'especes'" class="pastille">{{ MODES[e.mode] }}<template v-if="e.reference"> · n° {{ e.reference }}</template></span>
               <span v-else-if="e.reference" class="pastille">Pièce n° {{ e.reference }}</span>
@@ -88,13 +89,16 @@
           <label class="champ large">Libellé<input v-model="op.libelle" maxlength="200" required :placeholder="op.sens === 'recette' ? 'Ex. Alimentation de la caisse' : 'Ex. Achat ciment, gasoil, avance ouvrier…'"></label>
           <label class="champ">Catégorie<select v-model="op.categorie_id"><option value="">—</option><option v-for="c in catsSens(op.sens)" :key="c.id" :value="c.id">{{ c.libelle }}</option></select></label>
           <label class="champ">{{ op.sens === 'recette' ? 'Reçu de' : 'Payé à' }}<input v-model="op.tiers" maxlength="200" placeholder="Client, fournisseur, ouvrier…"></label>
-          <label class="champ">Affectation<select v-model="op.chantier_id"><option value="">Frais généraux</option><option v-for="c in chantiers" :key="c.id" :value="c.id">{{ c.nom }}</option></select></label>
-          <label v-if="op.sens === 'depense' && op.chantier_id" class="champ">Poste du budget<select v-model="op.poste_id"><option value="">Frais divers</option>
+          <label v-if="op.sens === 'depense' && dus.length" class="champ large">Régler une paie (RH)<select v-model="op.rh_lien" @change="choisirDu">
+            <option value="">Non — dépense libre</option><option v-for="d in dus" :key="d.id" :value="d.id">{{ d.label }} · reste {{ dhs(d.reste, 2) }}</option></select></label>
+          <div v-if="op.rh_lien" class="large petit discret">Règlement de paie : imputé en frais généraux, catégorie « Salaires du personnel » si aucune n'est choisie. La charge a déjà été comptée à la validation de la paie.</div>
+          <label v-if="!op.rh_lien" class="champ">Affectation<select v-model="op.chantier_id"><option value="">Frais généraux</option><option v-for="c in chantiers" :key="c.id" :value="c.id">{{ c.nom }}</option></select></label>
+          <label v-if="op.sens === 'depense' && op.chantier_id && !op.rh_lien" class="champ">Poste du budget<select v-model="op.poste_id"><option value="">Frais divers</option>
             <option v-for="p in postes" :key="p.id" :value="p.id">{{ p.libelle }}</option></select></label>
           <label class="champ">Mode<select v-model="op.mode"><option v-for="(l, k) in MODES" :key="k" :value="k">{{ l }}</option></select></label>
           <label class="champ">{{ op.mode === 'especes' ? 'N° de pièce' : 'N° de chèque / réf.' }}<input v-model="op.reference" maxlength="60" placeholder="facultatif"></label>
           <label class="champ large">Remarque<input v-model="op.remarque" maxlength="500"></label>
-          <div v-if="op.sens === 'depense' && op.chantier_id" class="large petit discret">La dépense est comptée dans le budget du chantier, sur le poste choisi.</div>
+          <div v-if="op.sens === 'depense' && op.chantier_id && !op.rh_lien" class="large petit discret">La dépense est comptée dans le budget du chantier, sur le poste choisi.</div>
         </div>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
         <div class="pied-fenetre"><button type="button" class="btn" @click="op = null">Annuler</button><button class="btn noir" :disabled="envoi">Enregistrer</button></div>
@@ -174,12 +178,23 @@ watch(() => op.value?.chantier_id, async (id, avant) => {
   if (op.value && avant !== undefined && id !== avant) op.value.poste_id = '';
 });
 watch(() => op.value?.sens, (s, avant) => { if (op.value && avant && s !== avant) op.value.categorie_id = ''; });
-const nouvelle = (s) => { erreur.value = ''; op.value = { sens: s, date_ecriture: aujourdhui(), montant: '', libelle: '', mode: 'especes', reference: '', categorie_id: '', tiers: '', remarque: '', chantier_id: '', poste_id: '' }; };
-const modifier = (e) => { erreur.value = ''; op.value = { ...e, date_ecriture: e.date, categorie_id: e.categorie_id || '', chantier_id: e.chantier_id || '', poste_id: e.poste_id || '' }; };
+// Paies RH validées restant à régler (salaire de chaque employé, CNSS, IR)
+const dus = ref([]);
+const lienRh = (e) => (e.rh_paie_id ? `${e.rh_paie_id}:${e.rh_poste}${e.rh_bulletin_id ? ':' + e.rh_bulletin_id : ''}` : '');
+async function chargerDus(ecriture) { dus.value = can('caisse', 'ajouter') ? await api.get('/rh/dus' + qs({ inclure_ecriture: ecriture })).catch(() => []) : []; }
+function choisirDu() {
+  const d = dus.value.find((x) => x.id === op.value.rh_lien); if (!d) return;
+  op.value.chantier_id = ''; op.value.poste_id = '';
+  if (!op.value.id) { op.value.libelle = op.value.libelle || d.libelle; op.value.montant = op.value.montant || d.reste; }
+}
+const nouvelle = (s, pre = {}) => { erreur.value = ''; chargerDus(); op.value = { sens: s, date_ecriture: aujourdhui(), montant: '', libelle: '', mode: 'especes', reference: '', categorie_id: '', tiers: '', remarque: '', chantier_id: '', poste_id: '', rh_lien: '', ...pre }; };
+const modifier = (e) => { erreur.value = ''; chargerDus(e.id); op.value = { ...e, date_ecriture: e.date, categorie_id: e.categorie_id || '', chantier_id: e.chantier_id || '', poste_id: e.poste_id || '', rh_lien: lienRh(e) }; };
 async function enregistrer() {
   erreur.value = ''; envoi.value = true;
   try {
-    const corps = { ...op.value, categorie_id: op.value.categorie_id || null, chantier_id: op.value.chantier_id || null, poste_id: op.value.poste_id || null };
+    const [rp, rposte, rb] = (op.value.sens === 'depense' && op.value.rh_lien ? op.value.rh_lien : '').split(':');
+    const corps = { ...op.value, categorie_id: op.value.categorie_id || null, chantier_id: op.value.chantier_id || null, poste_id: op.value.poste_id || null,
+      rh_paie_id: rp || null, rh_poste: rposte || null, rh_bulletin_id: rb || null };
     if (op.value.id) await api.put('/caisse/' + op.value.id, corps); else await api.post('/caisse', corps);
     toast(op.value.id ? 'Opération modifiée' : 'Opération enregistrée'); op.value = null; await charger();
   } catch (e) { erreur.value = e.message; } finally { envoi.value = false; }
