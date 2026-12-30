@@ -65,7 +65,8 @@ test('facture pour le dépôt : entrée en stock au coût de la ligne, coût moy
   assert.equal(art.stock, art0.stock + 200);
   const attendu = (art0.stock * art0.cmup + 200 * 65) / (art0.stock + 200);
   assert.ok(Math.abs(art.cmup - attendu) < 0.001);
-  assert.ok((await i.get('/api/depot/articles?q=Sable')).body.length === 1, 'article créé');
+  const sable = lignes.find((l) => l.unite === 'm³');
+  assert.ok((await i.get('/api/depot/articles?q=Sable')).body.some((a) => a.designation.toLowerCase() === sable.designation.toLowerCase() && a.unite === 'm³' && a.stock > 0), 'article créé ou complété');
 });
 
 test('demande de matériel : le chef demande, le dépôt livre, coût sur le chantier', async () => {

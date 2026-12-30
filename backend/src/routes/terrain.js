@@ -659,6 +659,7 @@ terrainRouter.delete('/echeances/:id', need('echeances', 'supprimer'), wrap(asyn
   if (e.statut !== 'a_venir') throw bad('Une échéance déjà réglée ne peut pas être supprimée.');
   await tx(async (cl) => {
     await cl.query(`UPDATE echeances SET statut = 'annulee' WHERE id = $1`, [e.id]);
+    if (e.objet_type === 'acompte') await cl.query(`UPDATE acomptes_equipe SET statut = 'annule', motif_refus = 'Versement supprimé de l''échéancier' WHERE id = $1 AND statut = 'accorde'`, [e.objet_id]);
     if (e.message_id) await cl.query(`UPDATE messages SET resume = resume || '{"annule": true}'::jsonb WHERE id = $1`, [e.message_id]);
   });
   await journaliser(req.ctx, { action: 'suppression', entite: 'echeance', entiteId: e.id, libelle: `Échéance supprimée : « ${e.libelle} » ${dhs(e.montant)}` });

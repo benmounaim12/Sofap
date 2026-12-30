@@ -10,6 +10,8 @@
           <div class="discret petit" style="margin-top: 4px">{{ [e.responsable, e.telephone, e.ice && 'ICE ' + e.ice].filter(Boolean).join(' · ') || '—' }}</div></div>
         <div class="ligne" style="gap: 8px">
           <RouterLink v-if="e.fournisseur_id && can('fournisseurs', 'voir')" :to="`/fournisseurs/${e.fournisseur_id}`" class="btn">Fiche fournisseur</RouterLink>
+          <button v-if="e.peut_demander_acompte" class="btn" @click="ouvrirDemandeAcompte"><Icone nom="plus" />Demander un acompte</button>
+          <RouterLink v-if="!e.interne && can('depot', 'ajouter')" :to="{ path: '/depot', query: { nouvelle: 1, equipe: e.id, chantier: e.chantiers.find((c) => c.statut !== 'termine')?.id } }" class="btn"><Icone nom="plus" />Demander du matériel</RouterLink>
           <button v-if="e.peut_modifier" class="btn noir" @click="edition = { ...e }"><Icone nom="crayon" />Modifier</button>
         </div>
       </div>
@@ -21,7 +23,7 @@
         <div class="carte"><div class="petit discret">En retard</div><b class="nb grand" :style="{ color: e.paiements.en_retard ? 'var(--rouge)' : '' }">{{ dhs(e.paiements.en_retard) }}</b></div>
       </div>
       <div v-if="e.achats && e.a_retenir > 0" class="info" style="margin-bottom: 16px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
-        <span>Achats faits pour {{ e.nom }} à retenir : <b>{{ dhs(e.a_retenir, 2) }}</b>. Reste à payer après retenue : <b>{{ dhs(Math.max(0, e.paiements.a_payer - e.a_retenir), 2) }}</b>.</span>
+        <span>Achats et acomptes de {{ e.nom }} à retenir : <b>{{ dhs(e.a_retenir, 2) }}</b>. Reste à payer après retenue : <b>{{ dhs(Math.max(0, e.paiements.a_payer - e.a_retenir), 2) }}</b>.</span>
         <button v-if="can('echeances', 'ajouter')" type="button" class="btn petit noir" style="margin-left: auto" @click="ouvrirRetenue">Retenir sur une échéance</button>
       </div>
 
@@ -51,10 +53,34 @@
             <div class="discret petit" style="margin-top: 8px">Les situations de l'équipe s'enregistrent comme des factures fournisseur (photo ou PDF), sur le chantier concerné.</div>
           </section>
 
+          <section v-if="e.acomptes" class="carte">
+            <div class="entre" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px"><h2>Acomptes</h2>
+              <span v-if="acomptesAttente" class="pastille or">{{ acomptesAttente }} demande(s) en attente</span></div>
+            <div v-if="!e.acomptes.length" class="discret petit">Aucun acompte demandé.{{ e.peut_demander_acompte ? ' Bouton « Demander un acompte » en haut de la fiche.' : '' }}</div>
+            <div v-else class="defile" style="border-radius: 12px"><table class="tableau" style="min-width: 560px">
+              <thead><tr><th>Demandé le</th><th>Chantier</th><th>Motif</th><th class="d">Montant</th><th>État</th><th></th></tr></thead>
+              <tbody><tr v-for="a in e.acomptes" :key="a.id" :style="{ opacity: ['refuse', 'annule'].includes(a.etat) ? 0.55 : 1 }">
+                <td class="discret">{{ jj(a.demande_le) }}<br><span class="petit">{{ a.demande_par_nom }}</span></td>
+                <td class="discret">{{ a.chantier_nom }}</td>
+                <td>{{ a.motif || '—' }}<div v-if="a.motif_refus" class="petit discret">{{ a.motif_refus }}</div></td>
+                <td class="d nb">{{ dhs(a.etat === 'verse' ? a.montant_verse : a.montant, 2) }}</td>
+                <td><span class="pastille" :class="ETAT_ACOMPTE[a.etat][1]">{{ ETAT_ACOMPTE[a.etat][0] }}</span>
+                  <div v-if="a.etat === 'a_verser'" class="petit discret">prévu le {{ jj(a.date_echeance) }}</div>
+                  <div v-else-if="a.etat === 'verse'" class="petit discret">le {{ jj(a.reglee_le) }} · {{ a.retenue_id ? 'retenu' : 'à retenir' }}</div></td>
+                <td class="d" style="white-space: nowrap">
+                  <template v-if="a.etat === 'demande'">
+                    <button v-if="e.peut_decider_acompte" type="button" class="btn petit noir" @click="ouvrirAccord(a)">Accorder</button>
+                    <button v-if="e.peut_decider_acompte" type="button" class="btn lien petit" @click="refuserAcompte(a, false)">Refuser</button>
+                    <button v-else type="button" class="btn lien petit" @click="refuserAcompte(a, true)">Annuler</button>
+                  </template></td></tr></tbody>
+            </table></div>
+            <div class="discret petit" style="margin-top: 8px">Un acompte accordé devient une échéance de versement dans l'échéancier. Une fois versé (« Réglée »), il est déduit avec les achats sur une prochaine situation de l'équipe.</div>
+          </section>
+
           <section v-if="e.achats" class="carte">
-            <div class="entre" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px"><h2>Achats faits pour l'équipe</h2>
+            <div class="entre" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px"><h2>Achats et acomptes à déduire</h2>
               <span class="pastille" :class="e.a_retenir > 0 ? 'or' : 'vert'">{{ e.a_retenir > 0 ? dhs(e.a_retenir) + ' à retenir' : 'Tout est retenu' }}</span></div>
-            <div v-if="!e.achats.length" class="discret petit">Aucun achat imputé à cette équipe. Choisissez l'équipe sur une facture, une demande au dépôt ou un bon de gasoil.</div>
+            <div v-if="!e.achats.length" class="discret petit">Rien d'imputé à cette équipe. Choisissez l'équipe sur une facture, une demande de matériel ou un bon de gasoil ; les acomptes versés s'ajoutent ici.</div>
             <div v-else class="defile" style="border-radius: 12px"><table class="tableau" style="min-width: 560px">
               <thead><tr><th>Date</th><th>Achat</th><th>Chantier</th><th class="d">Montant</th><th>Retenue</th></tr></thead>
               <tbody><tr v-for="a in e.achats" :key="a.type + a.id">
@@ -70,7 +96,7 @@
                   <span class="discret"> · {{ r.auteur_nom }}, {{ jj(r.cree_le) }}</span></span>
                 <button v-if="r.echeance_statut === 'a_venir' && can('echeances', 'ajouter')" type="button" class="btn lien petit" @click="annulerRetenue(r)">Annuler</button></div>
             </div>
-            <div class="discret petit" style="margin-top: 8px">Factures en TTC, gasoil en TTC, sorties du dépôt au coût moyen. Une retenue réduit le montant de l'échéance choisie.</div>
+            <div class="discret petit" style="margin-top: 8px">Factures en TTC, gasoil en TTC, matériel livré au coût moyen, acomptes au montant versé. Une retenue réduit le montant de l'échéance choisie.</div>
           </section>
         </div>
 
@@ -94,12 +120,31 @@
     <div v-if="retenue" class="voile" @click.self="retenue = null">
       <form class="fenetre" role="dialog" aria-modal="true" style="max-width: 520px" @submit.prevent="retenir">
         <div class="entre"><h2>Retenir les achats</h2><button type="button" class="btn rond" aria-label="Fermer" @click="retenue = null"><Icone nom="fermer" /></button></div>
-        <p style="margin: 0">Les achats à retenir (<b>{{ dhs(e.a_retenir, 2) }}</b>) seront déduits de l'échéance choisie.</p>
+        <p style="margin: 0">Les achats et acomptes à retenir (<b>{{ dhs(e.a_retenir, 2) }}</b>) seront déduits de l'échéance choisie.</p>
         <div v-if="!e.paiements?.echeances?.length" class="alerte">Aucune échéance à venir pour ce sous-traitant. Enregistrez d'abord sa situation (facture) ou une échéance.</div>
         <label v-else class="champ">Échéance<select v-model="retenue.echeance_id" required>
           <option v-for="x in e.paiements.echeances" :key="x.id" :value="x.id" :disabled="x.montant < e.a_retenir">{{ x.libelle }} — {{ dhs(x.montant, 2) }} — le {{ jj(x.date_echeance) }}{{ x.montant < e.a_retenir ? ' (trop faible)' : '' }}</option></select></label>
         <div v-if="erreurRetenue" class="alerte">{{ erreurRetenue }}</div>
         <div class="pied-fenetre"><button type="button" class="btn" @click="retenue = null">Annuler</button><button class="btn noir" :disabled="!retenue.echeance_id">Retenir</button></div>
+      </form>
+    </div>
+    <div v-if="acompte" class="voile" @click.self="acompte = null">
+      <form class="fenetre" role="dialog" aria-modal="true" style="max-width: 480px" @submit.prevent="envoyerAcompte">
+        <div class="entre"><h2>{{ acompte.id ? 'Accorder l\'acompte' : 'Demander un acompte' }}</h2><button type="button" class="btn rond" aria-label="Fermer" @click="acompte = null"><Icone nom="fermer" /></button></div>
+        <p v-if="!acompte.id" class="petit discret" style="margin: 0">L'acompte sera déduit d'une prochaine situation de l'équipe.</p>
+        <div class="formulaire">
+          <label v-if="!acompte.id" class="champ large">Chantier<select v-model="acompte.chantier_id" required><option value="" disabled>Choisir…</option>
+            <option v-for="c in e.chantiers.filter((c) => c.statut !== 'termine')" :key="c.id" :value="c.id">{{ c.nom }}</option></select></label>
+          <label class="champ">Montant (Dhs)<input v-model="acompte.montant" type="number" min="1" step="0.01" required></label>
+          <template v-if="acompte.id">
+            <label class="champ">Versement prévu le<input v-model="acompte.date_versement" type="date" required></label>
+            <label class="champ">Mode<select v-model="acompte.mode"><option value="especes">Espèces</option><option value="cheque">Chèque</option><option value="virement">Virement</option></select></label>
+          </template>
+          <label v-else class="champ large">Motif<input v-model="acompte.motif" maxlength="300" placeholder="Paie des ouvriers, avance sur travaux…"></label>
+        </div>
+        <p v-if="acompte.id" class="petit discret" style="margin: 0">Une échéance de versement est créée dans l'échéancier ; on la marque « Réglée » au moment du paiement.</p>
+        <div v-if="erreurAcompte" class="alerte">{{ erreurAcompte }}</div>
+        <div class="pied-fenetre"><button type="button" class="btn" @click="acompte = null">Annuler</button><button class="btn noir">{{ acompte.id ? 'Accorder' : 'Envoyer la demande' }}</button></div>
       </form>
     </div>
     <EquipeForm v-if="edition" :equipe="edition" @fermer="edition = null" @ok="() => { edition = null; charger(); }" />
@@ -118,7 +163,7 @@
   </div>
 </template>
 <script setup>
-import { ref, onMounted } from 'vue';
+import { ref, computed, onMounted } from 'vue';
 import { api } from '../api.js';
 import { can, toast, confirmDialog } from '../store.js';
 import { dhs, jj, aujourdhui } from '../utils.js';
@@ -146,6 +191,29 @@ async function retenir() {
 async function annulerRetenue(r) {
   if (!(await confirmDialog(`Annuler la retenue de ${dhs(r.montant, 2)} ?\nL'échéance retrouve son montant et les achats redeviennent à retenir.`, 'Annuler la retenue'))) return;
   try { await api.del(`/retenues/${r.id}`); toast('Retenue annulée'); await charger(); } catch (x) { toast(x.message); }
+}
+// Acomptes
+const ETAT_ACOMPTE = { demande: ['En attente', 'or'], a_verser: ['Accordé, à verser', 'noire'], verse: ['Versé', 'vert'], refuse: ['Refusé', ''], annule: ['Annulé', ''] };
+const acomptesAttente = computed(() => (e.value?.acomptes || []).filter((a) => a.etat === 'demande').length);
+const acompte = ref(null), erreurAcompte = ref('');
+function ouvrirDemandeAcompte() {
+  erreurAcompte.value = '';
+  const ouverts = e.value.chantiers.filter((c) => c.statut !== 'termine');
+  acompte.value = { chantier_id: ouverts.length === 1 ? ouverts[0].id : '', montant: '', motif: '' };
+}
+function ouvrirAccord(a) { erreurAcompte.value = ''; acompte.value = { id: a.id, montant: a.montant, date_versement: aujourdhui(), mode: 'especes' }; }
+async function envoyerAcompte() {
+  erreurAcompte.value = '';
+  const a = acompte.value;
+  try {
+    if (a.id) { await api.post(`/acomptes/${a.id}/accorder`, { montant: a.montant, date_versement: a.date_versement, mode: a.mode }); toast('Acompte accordé : échéance de versement créée'); }
+    else { await api.post(`/equipes/${props.id}/acomptes`, { chantier_id: a.chantier_id, montant: a.montant, motif: a.motif }); toast('Demande d\'acompte envoyée'); }
+    acompte.value = null; await charger();
+  } catch (x) { erreurAcompte.value = x.message; }
+}
+async function refuserAcompte(a, annulation) {
+  if (!(await confirmDialog(annulation ? `Annuler la demande d'acompte de ${dhs(a.montant, 2)} ?` : `Refuser la demande d'acompte de ${dhs(a.montant, 2)} ?`, annulation ? 'Annuler la demande' : 'Refuser'))) return;
+  try { await api.post(`/acomptes/${a.id}/refuser`, {}); toast(annulation ? 'Demande annulée' : 'Demande refusée'); await charger(); } catch (x) { toast(x.message); }
 }
 onMounted(charger);
 </script>

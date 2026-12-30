@@ -425,6 +425,8 @@ achatsRouter.get('/depot/demandes', need('depot', 'voir'), wrap(async (req, res)
   const params = [...p]; let where = w;
   if (req.query.statut) { params.push(String(req.query.statut)); where += ` AND d.statut = $${params.length}`; }
   if (req.query.chantier && isUuid(req.query.chantier)) { params.push(req.query.chantier); where += ` AND d.chantier_id = $${params.length}`; }
+  // un compte d'équipe ne voit que les demandes de son équipe
+  if (req.ctx.equipeRestreinte) { params.push(req.ctx.equipeRestreinte); where += ` AND d.equipe_id = $${params.length}`; }
   const rows = (await q(`SELECT d.*, c.nom AS chantier_nom, u.nom AS auteur_nom, eq.nom AS equipe_nom, eq.couleur AS equipe_couleur, pb.libelle AS poste_libelle,
       COALESCE((SELECT json_agg(json_build_object('article_id', l.article_id, 'designation', a.designation, 'unite', a.unite, 'quantite', l.quantite, 'quantite_livree', l.quantite_livree,
         'stock', (SELECT COALESCE(sum(m.quantite), 0) FROM mouvements_depot m WHERE m.article_id = a.id)) ORDER BY a.designation)
@@ -438,14 +440,26 @@ achatsRouter.post('/chantiers/:id/demandes', need('depot', 'ajouter'), wrap(asyn
   const c = await chantierAccessible(req.ctx, req.params.id);
   const lignes = req.body?.lignes;
   if (!Array.isArray(lignes) || !lignes.length) throw bad('Ajoutez au moins un article.');
-  const vus = new Set();
   for (const l of lignes) {
-    if (!isUuid(l.article_id) || vus.has(l.article_id)) throw bad('Article invalide ou en double.'); vus.add(l.article_id);
     if (!(Number(l.quantite) > 0)) throw bad('Quantité invalide.');
+    // Matériel hors catalogue : désignation + unité, ajouté au catalogue (stock 0) pour être acheté puis livré
+    if (!l.article_id) {
+      l.nouveau = { designation: str(l.designation, 200), unite: str(l.unite, 20) || 'u', categorie: str(l.categorie, 60) };
+      if (!l.nouveau.designation) throw bad('Indiquez la désignation du matériel à ajouter.');
+    } else if (!isUuid(l.article_id)) throw bad('Article invalide.');
   }
-  const arts = new Map((await q('SELECT id, designation, unite FROM articles WHERE id = ANY($1) AND actif', [[...vus]])).rows.map((a) => [a.id, a]));
-  if (arts.size !== vus.size) throw bad('Article inconnu.');
   const id = await tx(async (cl) => {
+    for (const l of lignes) if (l.nouveau) {
+      const n = l.nouveau;
+      let a = (await cl.query('SELECT id, actif FROM articles WHERE lower(designation) = lower($1) AND unite = $2', [n.designation, n.unite])).rows[0];
+      if (a && !a.actif) await cl.query('UPDATE articles SET actif = true WHERE id = $1', [a.id]);
+      if (!a) a = (await cl.query('INSERT INTO articles (designation, unite, categorie) VALUES ($1,$2,$3) RETURNING id', [n.designation, n.unite, n.categorie || 'Autres'])).rows[0];
+      l.article_id = a.id;
+    }
+    const vus = new Set(lignes.map((l) => l.article_id));
+    if (vus.size !== lignes.length) throw bad('Un article figure deux fois dans la demande.');
+    const arts = new Map((await cl.query('SELECT id, designation, unite FROM articles WHERE id = ANY($1) AND actif', [[...vus]])).rows.map((a) => [a.id, a]));
+    if (arts.size !== vus.size) throw bad('Article inconnu.');
     const posteId = await posteDuChantier(cl, req.body?.poste_id, c.id, 'depot');
     // Demande pour une équipe sous-traitante : la sortie lui sera retenue (un compte d'équipe demande toujours pour la sienne)
     let equipeId = req.ctx.equipeRestreinte || req.body?.equipe_id || null;

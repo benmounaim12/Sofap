@@ -147,7 +147,9 @@ async function seedAchats(c, { jnane, nawras, ahmed, nourdine, bilal, ibrahim })
     ['Clous 70 mm', 'kg', 'Quincaillerie', 30, 22], ['Gants de chantier', 'paire', 'Sécurité', 60, 12], ['Casque de chantier', 'u', 'Sécurité', 14, 45]];
   const ids = {};
   for (const [designation, unite, cat, qte, cout] of articles) {
-    const a = (await c.query('INSERT INTO articles (designation, unite, categorie, cmup, seuil_alerte) VALUES ($1,$2,$3,$4,$5) RETURNING id', [designation, unite, cat, cout, Math.round(qte / 4)])).rows[0];
+    // le catalogue prédéfini peut déjà contenir l'article : on le complète
+    const a = (await c.query(`INSERT INTO articles (designation, unite, categorie, cmup, seuil_alerte) VALUES ($1,$2,$3,$4,$5)
+      ON CONFLICT (lower(designation), unite) DO UPDATE SET cmup = EXCLUDED.cmup, seuil_alerte = EXCLUDED.seuil_alerte RETURNING id`, [designation, unite, cat, cout, Math.round(qte / 4)])).rows[0];
     ids[designation] = a.id;
     await c.query(`INSERT INTO mouvements_depot (article_id, type, quantite, cout_unitaire, note, auteur_id, jour) VALUES ($1,'entree',$2,$3,'Stock initial',$4, current_date - 30)`, [a.id, qte, cout, ibrahim]);
   }
