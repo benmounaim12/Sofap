@@ -56,6 +56,7 @@
         <div v-if="e.montant != null" class="nb" style="font-weight: 700">{{ e.sens === 'encaisser' ? '+ ' : '' }}{{ dhs(e.montant, 2) }}</div>
         <div v-if="e.statut === 'a_venir'" class="ligne" style="justify-content: flex-end; gap: 6px; margin-top: 6px">
           <button v-if="can('echeances', 'ajouter') && can('echeances', 'montants')" class="btn lien petit" @click="edition = { ...e }">Modifier</button>
+          <button v-if="can('echeances', 'supprimer')" class="btn lien petit suppr" title="Supprimer cette échéance" @click="supprimer(e)">Supprimer</button>
           <button v-if="can('echeances', 'valider')" class="btn petit noir" @click="regler(e)">{{ e.sens === 'encaisser' ? 'Encaissée' : 'Réglée' }}</button>
         </div>
       </div>
@@ -95,7 +96,7 @@
         </div>
         <div v-if="erreur" class="alerte">{{ erreur }}</div>
         <div class="pied-fenetre">
-          <button v-if="edition.id && can('echeances', 'supprimer')" type="button" class="btn danger" style="margin-right: auto" @click="annuler">Annuler l'échéance</button>
+          <button v-if="edition.id && can('echeances', 'supprimer')" type="button" class="btn danger" style="margin-right: auto" @click="supprimer(edition)">Supprimer l'échéance</button>
           <button type="button" class="btn" @click="edition = null">Fermer</button><button class="btn noir">Enregistrer</button></div>
       </form>
     </div>
@@ -162,13 +163,14 @@ async function confirmerReglement() {
 }
 watch(() => reglement.value?.mode, (m) => { if (!reglement.value || !comptes.value.length) return; if (m === 'espèces') { const c = comptes.value.find((x) => x.type === 'caisse'); if (c) reglement.value.compte_id = c.id; } });
 watch(edition, async (v) => { if (v && !fournisseurs.value.length && (can('fournisseurs', 'voir') || can('factures', 'voir'))) fournisseurs.value = await api.get('/fournisseurs').catch(() => []); });
-async function annuler() {
-  if (!(await confirmDialog('Annuler cette échéance ?', 'Annuler l\'échéance'))) return;
-  try { await api.del(`/echeances/${edition.value.id}`); edition.value = null; await charger(); emit('change'); } catch (x) { erreur.value = x.message; }
+async function supprimer(e) {
+  if (!(await confirmDialog(`Supprimer l'échéance « ${e.libelle} »${e.montant != null ? ' de ' + dhs(e.montant, 2) : ''} ? Elle disparaît de l'échéancier (la suppression reste tracée dans le journal).`, 'Supprimer'))) return;
+  try { await api.del(`/echeances/${e.id}`); edition.value = null; toast('Échéance supprimée'); await charger(); emit('change'); } catch (x) { erreur.value = x.message; toast(x.message); }
 }
 onMounted(charger); watch(onglet, charger); watch(() => state.version, charger);
 </script>
 <style scoped>
+.suppr { color: var(--rouge); }
 .echeance { display: flex; gap: 14px; align-items: center; padding: 12px 0; border-top: 1px solid var(--trait-2); }
 .echeance .date { width: 52px; flex: none; text-align: center; border-radius: 12px; background: var(--fond); padding: 6px 0; display: flex; flex-direction: column; line-height: 1.1; }
 .echeance .date b { font-family: var(--titre); font-size: 22px; font-weight: 400; }
